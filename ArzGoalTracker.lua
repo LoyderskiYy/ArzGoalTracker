@@ -1,7 +1,7 @@
 script_name("ArzGoalTracker")
 script_authors("FunPay - Alexsander997")
 script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
-script_version("1.3.0")
+script_version("1.5.0")
 
 require "lib.moonloader"
 require "lib.sampfuncs"
