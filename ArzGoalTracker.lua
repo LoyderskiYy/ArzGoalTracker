@@ -24,6 +24,8 @@ local u8 = encoding.UTF8
 
 local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
 local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
+local SCRIPT_VERSION = "1.3.0"
+local UPDATE_URL = "https://raw.githubusercontent.com/LoyderskiYy/ArzGoalTracker/refs/heads/main/version.json"
 
 local COLOR_SWATCHES = {
     { name = "Изумрудный", accent = {0.10, 0.90, 0.57, 1.0} },
@@ -119,6 +121,7 @@ local DEFAULT_CONFIG = {
         month = os.date("%Y-%m")
     },
     autoReset = true,
+    autoUpdate = true,
     viewMode = "cards",
     incomeSources = {
         payday = true,
@@ -167,6 +170,9 @@ local rouletteActive = false
 local windowAnimAlpha = 0.0
 local sidebarAnimY = nil
 local lastFrameClock = os.clock()
+local updateStatusText = "Не проверялось"
+local updateAvailable = nil
+local updateChecking = false
 local sessionBySource = {}
 local sessionEvents = {}
 local currentTab = 1
@@ -267,6 +273,94 @@ local function fetchRemotePrices()
                     if cf then cf:write(content); cf:close() end
                 end
             end
+        end
+    end)
+end
+
+local function compareVersions(v1, v2)
+    local function splitVer(v)
+        local t = {}
+        for num in tostring(v or "0"):gmatch("(%d+)") do
+            table.insert(t, tonumber(num))
+        end
+        return t
+    end
+    local a, b = splitVer(v1), splitVer(v2)
+    local len = math.max(#a, #b)
+    for i = 1, len do
+        local na, nb = a[i] or 0, b[i] or 0
+        if na > nb then return 1 end
+        if na < nb then return -1 end
+    end
+    return 0
+end
+
+local function downloadUpdate(info)
+    if not info or not info.url or info.url == "" then return end
+    if not doesDirectoryExist(CONFIG_DIR) then createDirectory(CONFIG_DIR) end
+    local tmpScript = CONFIG_DIR .. "ArzGoalTracker_upd.tmp"
+    updateStatusText = "Скачивание обновления v" .. tostring(info.version) .. "..."
+    downloadUrlToFile(info.url, tmpScript, function(id, status)
+        if status == dlstatus.STATUS_ENDDOWNLOADDATA then
+            local f = io.open(tmpScript, "r")
+            if f then
+                local content = f:read("*a")
+                f:close()
+                os.remove(tmpScript)
+                if content and #content > 1000 and not content:find("404: Not Found", 1, true) then
+                    local out = io.open(thisScript().path, "w")
+                    if out then
+                        out:write(content)
+                        out:close()
+                        sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Скрипт обновлён до версии {1AE591}v" .. tostring(info.version) .. "{FFFFFF}! Перезагрузка...", -1)
+                        thisScript():reload()
+                        return
+                    end
+                end
+            end
+            updateStatusText = "Ошибка скачивания файла"
+        end
+    end)
+end
+
+local function checkForUpdates(manual)
+    if updateChecking or not json_ok then return end
+    if not doesDirectoryExist(CONFIG_DIR) then createDirectory(CONFIG_DIR) end
+    updateChecking = true
+    updateStatusText = "Проверка обновлений..."
+    local tmpVer = CONFIG_DIR .. "arz_ver_tmp.json"
+    downloadUrlToFile(UPDATE_URL, tmpVer, function(id, status)
+        if status == dlstatus.STATUS_ENDDOWNLOADDATA then
+            updateChecking = false
+            local f = io.open(tmpVer, "r")
+            if f then
+                local content = f:read("*a")
+                f:close()
+                os.remove(tmpVer)
+                local ok, data = pcall(json.decode, content)
+                if ok and type(data) == "table" and data.version then
+                    if compareVersions(data.version, SCRIPT_VERSION) > 0 then
+                        updateAvailable = data
+                        updateStatusText = "Доступна новая версия: v" .. tostring(data.version)
+                        if cfg.autoUpdate ~= false and not manual then
+                            downloadUpdate(data)
+                        elseif manual then
+                            sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Доступна версия {1AE591}v" .. tostring(data.version) .. "{FFFFFF}! Обновите в /tck -> Настройки.", -1)
+                        end
+                    else
+                        updateAvailable = nil
+                        updateStatusText = "Установлена актуальная версия (v" .. SCRIPT_VERSION .. ")"
+                        if manual then
+                            sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} У вас актуальная версия v" .. SCRIPT_VERSION, -1)
+                        end
+                    end
+                    return
+                end
+            end
+            updateStatusText = "Не удалось проверить обновления"
+        elseif status == dlstatus.STATUS_DOWNLOADFAILED then
+            updateChecking = false
+            updateStatusText = "Ошибка соединения с GitHub"
         end
     end)
 end
@@ -1736,6 +1830,38 @@ local function renderSettingsTab()
         imgui.PopItemWidth()
         imgui.EndChild()
 
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetUpdates", imgui.ImVec2(0, updateAvailable and 126 or 96), true)
+        imgui.PopStyleColor()
+
+        local auBool = imgui.new.bool(cfg.autoUpdate ~= false)
+        imgui.SetCursorPos(imgui.ImVec2(14, 12))
+        imgui.Text(u8"Автоматическое обновление скрипта (v" .. SCRIPT_VERSION .. ")")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("sw_au", auBool) then cfg.autoUpdate = auBool[0]; saveConfig() end
+
+        imgui.SetCursorPos(imgui.ImVec2(14, 40))
+        imgui.TextDisabled("%s", u8(updateStatusText))
+
+        imgui.SetCursorPos(imgui.ImVec2(14, 62))
+        if imgui.Button(fa.ROTATE .. u8"  Проверить обновления", imgui.ImVec2(195, 26)) then
+            checkForUpdates(true)
+        end
+        if updateAvailable then
+            imgui.SameLine()
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.30))
+            if imgui.Button(u8("Обновить до v" .. tostring(updateAvailable.version)), imgui.ImVec2(180, 26)) then
+                downloadUpdate(updateAvailable)
+            end
+            imgui.PopStyleColor()
+            if updateAvailable.changelog and updateAvailable.changelog ~= "" then
+                imgui.SetCursorPos(imgui.ImVec2(14, 96))
+                imgui.TextDisabled("%s", u8("Изменения: " .. tostring(updateAvailable.changelog)))
+            end
+        end
+        imgui.EndChild()
+
     elseif settingsSubTab == 2 then
         imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
         imgui.BeginChild("SetTg", imgui.ImVec2(0, 260), true)
@@ -2394,6 +2520,7 @@ function main()
     loadConfig()
     loadPricesCache()
     fetchRemotePrices()
+    if cfg.autoUpdate ~= false then checkForUpdates(false) end
     checkAutoReset()
     sampRegisterChatCommand("tck", function()
         showWindow[0] = not showWindow[0]
