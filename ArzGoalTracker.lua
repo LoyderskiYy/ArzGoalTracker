@@ -1,0 +1,2409 @@
+script_name("ArzGoalTracker")
+script_authors("FunPay - Alexsander997")
+script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
+script_version("1.3.0")
+
+require "lib.moonloader"
+require "lib.sampfuncs"
+
+local sampev = require "samp.events"
+local imgui = require "mimgui"
+local encoding = require "encoding"
+local effil = require "effil"
+local fa = require "fAwesome6"
+local ffi = require "ffi"
+local dlstatus = require("moonloader").download_status
+
+local json_ok, json = pcall(require, "dkjson")
+if not json_ok then
+    json_ok, json = pcall(require, "cjson")
+end
+
+encoding.default = "CP1251"
+local u8 = encoding.UTF8
+
+local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
+local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
+
+local COLOR_SWATCHES = {
+    { name = "Изумрудный", accent = {0.10, 0.90, 0.57, 1.0} },
+    { name = "Красный",    accent = {0.90, 0.22, 0.21, 1.0} },
+    { name = "Синий",      accent = {0.20, 0.55, 0.95, 1.0} },
+    { name = "Фиолетовый", accent = {0.62, 0.30, 0.92, 1.0} },
+    { name = "Оранжевый",  accent = {0.95, 0.60, 0.10, 1.0} },
+    { name = "Голубой",    accent = {0.08, 0.78, 0.88, 1.0} }
+}
+
+local INCOME_SOURCES_LIST = {
+    { key = "payday",           name = "Пейдей",              desc = "Зарплата и депозит в PayDay",    icon = "MONEY_BILL",     color = {0.20, 0.80, 0.35} },
+    { key = "farm",             name = "Ферма",               desc = "Лён, Хлопок, Ткань, Вода",       icon = "LEAF",           color = {0.45, 0.85, 0.25} },
+    { key = "mine",             name = "Шахта",               desc = "Камень, Металл, Руды",           icon = "HAMMER",         color = {0.90, 0.60, 0.15} },
+    { key = "sawmill",          name = "Лесопилка",           desc = "Дрова, Древесина",               icon = "TREE",           color = {0.15, 0.75, 0.55} },
+    { key = "taxi",             name = "Такси",               desc = "Оплата заказов клиентами",       icon = "TAXI",           color = {0.92, 0.78, 0.18} },
+    { key = "incass",           name = "Инкассатор",          desc = "Обслуживание банкоматов",        icon = "MONEY_CHECK",    color = {0.25, 0.70, 0.92} },
+    { key = "rent",             name = "Аренда / Market",     desc = "Сдача в аренду и Item Market",   icon = "CART_SHOPPING",  color = {0.88, 0.28, 0.55} },
+    { key = "personal_account", name = "Личные счета (1-6)",  desc = "Пополнение личных счетов",       icon = "BUILDING_COLUMNS", color = {0.58, 0.40, 0.95} },
+    { key = "shop_sell",        name = "Продажа товаров",     desc = "Продаёт свои ресурсы в лавке",   icon = "STORE",          color = {0.25, 0.85, 0.70} },
+    { key = "buyer_sell",       name = "Продажа скупу",       desc = "Продаём товары в лавку скупам",  icon = "HAND_HOLDING_DOLLAR", color = {0.95, 0.48, 0.25} },
+    { key = "az_coins",         name = "AZ-Coins",            desc = "PayDay, VIP, Монеты, Пенсия",    icon = "COINS",          color = {0.95, 0.72, 0.15}, isAZ = true },
+    { key = "other",            name = "Нефть / Прочее",      desc = "Бочки с нефтью, чаевые",         icon = "FIRE",           color = {0.60, 0.45, 0.90} }
+}
+
+local SUB_PARSERS = {
+    payday = {
+        { key = "payday_salary",   name = "Зарплата (PayDay)",        desc = "Учитывает основную зарплату организации в PayDay" },
+        { key = "payday_deposit",  name = "Депозит (PayDay)",         desc = "Учитывает проценты с банковского депозита" },
+        { key = "payday_dividend", name = "Дивидендный договор",      desc = "Учитывает выплаты по дивидендному договору" }
+    },
+    incass = {
+        { key = "incass_atm",      name = "Обслуживание банкоматов",  desc = "Учитывает оплату за пополнение банкоматов" },
+        { key = "incass_stocks",   name = "Акции инкассатора",        desc = "Учитывает стоимость акций, полученных при работе" }
+    },
+    farm = {
+        { key = "farm_flax",       name = "Лён",                      desc = "Учитывает собранный лён по рыночной цене" },
+        { key = "farm_cotton",     name = "Хлопок",                   desc = "Учитывает собранный хлопок по рыночной цене" },
+        { key = "farm_tkan",       name = "Редкая ткань",             desc = "Учитывает выпадение редкой ткани на ферме" },
+        { key = "farm_water",      name = "Вода",                     desc = "Учитывает собранную воду на ферме" },
+        { key = "farm_dye",        name = "Краситель",                desc = "Учитывает выпадение красителя на ферме" }
+    },
+    mine = {
+        { key = "mine_stone",      name = "Камень",                   desc = "Учитывает добытый камень по рыночной цене" },
+        { key = "mine_metal",      name = "Металл",                   desc = "Учитывает добытый металл по рыночной цене" },
+        { key = "mine_bronze",     name = "Бронза",                   desc = "Учитывает добытую бронзу по рыночной цене" },
+        { key = "mine_silver",     name = "Серебро",                  desc = "Учитывает добытое серебро по рыночной цене" },
+        { key = "mine_gold",       name = "Золото",                   desc = "Учитывает добытое золото по рыночной цене" }
+    },
+    sawmill = {
+        { key = "saw_firewood",    name = "Дрова",                    desc = "Учитывает добытые дрова на лесопилке" },
+        { key = "saw_quality",     name = "Качественная древесина",   desc = "Учитывает редкую качественную древесину" }
+    },
+    taxi = {
+        { key = "taxi_order",      name = "Оплата заказов такси",     desc = "Учитывает доход за выполненные заказы" }
+    },
+    rent = {
+        { key = "rent_itemmarket", name = "Item Market",              desc = "Учитывает доход от сдачи предметов через маркет" },
+        { key = "rent_direct",     name = "Прямая аренда",            desc = "Учитывает прямую сдачу аксессуаров и авто игрокам" }
+    },
+    personal_account = {
+        { key = "acc_deposit",     name = "Пополнение счетов №1-№6",  desc = "Учитывает переводы на личные банковские счета" }
+    },
+    shop_sell = {
+        { key = "shop_sell_msg",   name = "Продажа в лавке",          desc = "Учитывает выручку от продажи товаров в своей лавке" }
+    },
+    buyer_sell = {
+        { key = "buyer_sell_msg",  name = "Продажа скупу",            desc = "Учитывает выручку от продажи товаров скупщикам" }
+    },
+    az_coins = {
+        { key = "az_roulette",   name = "AZ с рулеток",                desc = "Учитывает AZ-коины и талоны AZ, выпавшие в рулетках" },
+        { key = "az_payday",     name = "PayDay (донат-счёт)",          desc = "Учитывает AZ, начисляемые в PayDay на донат-счёт" },
+        { key = "az_vip",        name = "VIP / ADD бонусы",             desc = "Учитывает дополнительные AZ от VIP-статуса" },
+        { key = "az_pension",    name = "Пенсия администратора",        desc = "Учитывает пенсию бывшего администратора в AZ" },
+        { key = "az_coins_item", name = "Монеты Контейнера / Таксиста", desc = "Учитывает AZ COINS, поступающие с монет" },
+        { key = "az_mafia",      name = "Монета Новой Мафии",           desc = "Учитывает AZ за Монету Новой Мафии" }
+    },
+    other = {
+        { key = "other_oil",       name = "Нефтевышки",               desc = "Учитывает доход от продажи бочек с нефтью" },
+        { key = "other_work",      name = "Прочие работы и чаевые",   desc = "Учитывает чаевые и прочие системные выплаты" }
+    }
+}
+local DEFAULT_CONFIG = {
+    goals = {
+        { id = 1, title = "Заработать 50.000.000$ за день", description = "Фарм и PayDay", deadline = "", period = "day", type = "auto", current = 0, target = 50000000, milestones = {}, history = {} },
+        { id = 2, title = "Выполнить 15 рейсов", description = "Ежедневная норма", deadline = "", period = "day", type = "manual", current = 0, target = 15, milestones = {}, history = {} },
+        { id = 3, title = "Заработать 1.000.000.000$ за неделю", description = "Крупная цель", deadline = "", period = "week", type = "auto", current = 0, target = 1000000000, milestones = {}, history = {} }
+    },
+    nextId = 4,
+    lastReset = {
+        day = os.date("%Y-%m-%d"),
+        week = os.date("%Y-%W"),
+        month = os.date("%Y-%m")
+    },
+    autoReset = true,
+    viewMode = "cards",
+    incomeSources = {
+        payday = true,
+        taxi = true,
+        incass = true,
+        farm = true,
+        sawmill = true,
+        mine = true,
+        rent = true,
+        personal_account = true,
+        shop_sell = true,
+        buyer_sell = true,
+        az_coins = true,
+        other = true
+    },
+    ui = {
+        accent = {0.10, 0.90, 0.57, 1.0},
+        bg = {0.075, 0.075, 0.075, 0.97},
+        alpha = 0.97,
+        rounding = 8.0,
+        hudEnabled = true,
+        hudX = 30,
+        hudY = 350,
+        smoothMenu = true,
+        smoothOpen = true,
+        showInVC = false,
+        vcRate = 100,
+        showPdTimer = true
+    },
+    telegram = {
+        token = "",
+        chatId = "",
+        notifyComplete = true,
+        notifyMilestones = true,
+        notifyBigIncome = true,
+        bigIncomeThreshold = 5000000
+    },
+    subParsers = {},
+    defaultStockPrice = 150000
+}
+
+local cfg = {}
+local sessionIncome = 0
+local sessionAZ = 0
+local rouletteActive = false
+local windowAnimAlpha = 0.0
+local sidebarAnimY = nil
+local lastFrameClock = os.clock()
+local sessionBySource = {}
+local sessionEvents = {}
+local currentTab = 1
+local settingsSubTab = 1
+local expandedGoals = {}
+
+local showWindow = imgui.new.bool(false)
+local showAddModal = imgui.new.bool(false)
+local showAmountModal = imgui.new.bool(false)
+local showParserModal = imgui.new.bool(false)
+local parserModalSource = nil
+local editGoalId = nil
+local amountGoalId = nil
+
+local bufTitle = imgui.new.char[128]("")
+local bufDesc = imgui.new.char[256]("")
+local bufDeadline = imgui.new.char[64]("")
+local bufTarget = imgui.new.char[32]("1000000")
+local bufPeriod = imgui.new.int(0)
+local bufType = imgui.new.int(0)
+local bufAllowedSources = {}
+local bufAllowedAccounts = {}
+
+local bufAddAmount = imgui.new.char[32]("0")
+
+local bufTgToken = imgui.new.char[128]("")
+local bufTgChatId = imgui.new.char[64]("")
+local bufBigThreshold = imgui.new.char[32]("5000000")
+local bufVcRate = imgui.new.char[16]("100")
+
+local colAccent = imgui.new.float[4](0.10, 0.90, 0.57, 1.0)
+local colBg = imgui.new.float[4](0.075, 0.075, 0.075, 0.97)
+local sliderAlpha = imgui.new.float(0.97)
+local sliderRounding = imgui.new.float(8.0)
+
+local RESOURCE_PRICES = {
+    ["Лён"]                    = { price = 15000,  source = "farm",    sub = "farm_flax" },
+    ["Хлопок"]                 = { price = 20000,  source = "farm",    sub = "farm_cotton" },
+    ["Редкая ткань"]           = { price = 100000, source = "farm",    sub = "farm_tkan" },
+    ["Вода"]                   = { price = 30000,  source = "farm",    sub = "farm_water" },
+    ["Краситель"]              = { price = 50000,  source = "farm",    sub = "farm_dye" },
+    ["Дрова"]                  = { price = 150,    source = "sawmill", sub = "saw_firewood" },
+    ["Качественная древесина"] = { price = 200000, source = "sawmill", sub = "saw_quality" },
+    ["Камень"]                 = { price = 100000, source = "mine",    sub = "mine_stone" },
+    ["Металл"]                 = { price = 320000, source = "mine",    sub = "mine_metal" },
+    ["Бронза"]                 = { price = 11000,  source = "mine",    sub = "mine_bronze" },
+    ["Серебро"]                = { price = 11000,  source = "mine",    sub = "mine_silver" },
+    ["Золото"]                 = { price = 45000,  source = "mine",    sub = "mine_gold" }
+}
+
+local STOCKS = {
+    [1080]  = { name = "Акция Arizona (AARRP)", ticker = "AARRP" },
+    [10235] = { name = "Акция S&P 500 (SPX)", ticker = "SPX" },
+    [10236] = { name = "Акция Apple (AAPL)", ticker = "AAPL" },
+    [10237] = { name = "Акция Microsoft (MSFT)", ticker = "MSFT" },
+    [10238] = { name = "Акция Amazon (AMZN)", ticker = "AMZN" },
+    [10239] = { name = "Акция Alphabet (GOOGL)", ticker = "GOOGL" },
+    [10240] = { name = "Акция Tesla (TSLA)", ticker = "TSLA" },
+    [10241] = { name = "Акция Volkswagen ST (VOWG)", ticker = "VOWG" },
+    [10242] = { name = "Акция Mercedes-Benz Group (MBG)", ticker = "MBG" },
+    [10243] = { name = "Акция BMW (BMWKY)", ticker = "BMWKY" },
+    [10244] = { name = "Акция Toyota (TM)", ticker = "TM" },
+    [10245] = { name = "Акция SpaceX (SPACEX)", ticker = "SPACEX" },
+    [10246] = { name = "Акция Nvidia (NVDA)", ticker = "NVDA" }
+}
+
+local PRICES_URL = "https://script.google.com/macros/s/AKfycbymtP5e8lhxgIGviOX0W2nZ3fSmFYWCceD4m5k1wqQkvrE8srrO3eQx9jL53EeO3ORO/exec?action=prices"
+local PRICES_CACHE_PATH = CONFIG_DIR .. "ArzGoalTracker_prices.json"
+local remotePrices = {}
+
+local function loadPricesCache()
+    if not json_ok then return end
+    local f = io.open(PRICES_CACHE_PATH, "r")
+    if f then
+        local ok, data = pcall(json.decode, f:read("*a"))
+        f:close()
+        if ok and type(data) == "table" then
+            remotePrices = data
+        end
+    end
+end
+
+local function fetchRemotePrices()
+    if not json_ok then return end
+    if not doesDirectoryExist(CONFIG_DIR) then createDirectory(CONFIG_DIR) end
+    local tempFile = CONFIG_DIR .. "arz_prices_tmp.json"
+    downloadUrlToFile(PRICES_URL, tempFile, function(id, status)
+        if status == dlstatus.STATUS_ENDDOWNLOADDATA then
+            local f = io.open(tempFile, "r")
+            if f then
+                local content = f:read("*a")
+                f:close()
+                os.remove(tempFile)
+                local ok, data = pcall(json.decode, content)
+                if ok and type(data) == "table" and next(data) then
+                    remotePrices = data
+                    local cf = io.open(PRICES_CACHE_PATH, "w")
+                    if cf then cf:write(content); cf:close() end
+                end
+            end
+        end
+    end)
+end
+
+local function getStockPrice(itemId)
+    local info = STOCKS[itemId]
+    if remotePrices then
+        local v = tonumber(remotePrices["stock_" .. itemId])
+            or (info and tonumber(remotePrices["stock_" .. info.ticker]))
+            or tonumber(remotePrices["stock_" .. itemId .. "_week"])
+            or (info and tonumber(remotePrices["stock_" .. info.ticker .. "_week"]))
+        if v and v > 0 then return v end
+    end
+    return cfg.defaultStockPrice or 150000
+end
+
+local function getFaIcon(name)
+    return fa[name] or fa.STAR or ""
+end
+
+local function deepCopy(orig)
+    local copy
+    if type(orig) == "table" then
+        copy = {}
+        for k, v in next, orig, nil do
+            copy[deepCopy(k)] = deepCopy(v)
+        end
+        setmetatable(copy, deepCopy(getmetatable(orig)))
+    else
+        copy = orig
+    end
+    return copy
+end
+
+local function getPayDayTimer()
+    local t = os.date("*t")
+    local curSec = t.min * 60 + t.sec
+    local targetSec = (t.min < 30) and (30 * 60) or (60 * 60)
+    local rem = targetSec - curSec
+    if rem < 0 then rem = 0 end
+    return string.format("%02d:%02d", math.floor(rem / 60), rem % 60), rem
+end
+
+local function formatMoneyStr(n, forceUnit)
+    n = tonumber(n) or 0
+    if not forceUnit and cfg.ui and cfg.ui.showInVC then
+        local rate = tonumber(cfg.ui.vcRate) or 100
+        if rate <= 0 then rate = 100 end
+        local vc = math.floor(n / rate)
+        local s = tostring(vc)
+        local k
+        while true do
+            s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1.%2")
+            if k == 0 then break end
+        end
+        return s .. " VC$"
+    end
+    local s = tostring(math.floor(n))
+    local k
+    while true do
+        s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1.%2")
+        if k == 0 then break end
+    end
+    return s .. (forceUnit or "$")
+end
+
+local function formatNumber(n)
+    n = math.floor(tonumber(n) or 0)
+    local formatted = tostring(n)
+    local k
+    while true do
+        formatted, k = string.gsub(formatted, "^(-?%d+)(%d%d%d)", "%1.%2")
+        if k == 0 then break end
+    end
+    return formatted
+end
+
+local function stripColors(text)
+    return (text or ""):gsub("{%x%x%x%x%x%x}", "")
+end
+
+local function parseMoney(str)
+    if not str then return 0 end
+    local cleaned = str:gsub("[%.%,%s%$]", "")
+    return tonumber(cleaned) or 0
+end
+
+local function urlEncode(str)
+    if not str then return "" end
+    str = str:gsub("\n", "\r\n")
+    str = str:gsub("([^%w %-%_%.%~])", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end)
+    str = str:gsub(" ", "+")
+    return str
+end
+
+local function makeTextProgressBar(pct)
+    local filled = math.floor((math.min(100, math.max(0, pct)) / 100) * 10 + 0.5)
+    local bar = ""
+    for i = 1, 10 do
+        bar = bar .. (i <= filled and "-" or "-")
+    end
+    return string.format("%s %d%%", bar, math.floor(pct))
+end
+
+local function isSubParserEnabled(key)
+    if not key or not cfg.subParsers then return true end
+    if cfg.subParsers[key] == nil then return true end
+    return cfg.subParsers[key]
+end
+
+local function isSourceEnabled(key)
+    if key and key:match("^personal_account_") then
+        key = "personal_account"
+    end
+    if not cfg.subParsers then cfg.subParsers = {} end
+    if not cfg.incomeSources then return true end
+    if cfg.incomeSources[key] == nil then return true end
+    return cfg.incomeSources[key]
+end
+
+local function getGoalAccountsStr(goal)
+    if not goal.allowedAccounts then return nil end
+    local accs = {}
+    for i = 1, 6 do
+        if goal.allowedAccounts[tostring(i)] then
+            table.insert(accs, "№" .. i)
+        end
+    end
+    if #accs == 0 then return nil end
+    return table.concat(accs, ", ")
+end
+
+local function goalHasWorkSources(goal)
+    if not goal.allowedSources then return true end
+    for _, s in ipairs(INCOME_SOURCES_LIST) do
+        if s.key ~= "personal_account" and goal.allowedSources[s.key] then
+            return true
+        end
+    end
+    return false
+end
+
+local function isGoalSourceAllowed(goal, sourceKey)
+    if not sourceKey then return true end
+    if sourceKey:match("^personal_account_") then
+        local num = sourceKey:match("(%d+)$")
+        if goal.allowedAccounts then
+            return goal.allowedAccounts[tostring(num)] == true
+        end
+        return false
+    end
+    if not goal.allowedSources then return true end
+    if sourceKey == "payday" then
+        return goal.allowedSources.payday == true or goal.allowedSources.payday_salary == true or goal.allowedSources.payday_deposit == true
+    end
+    return goal.allowedSources[sourceKey] == true
+end
+
+local function getGoalSourcesLabel(goal)
+    if goal.type == "az" then return "AZ-Coins" elseif goal.type ~= "auto" then return "Ручная" end
+    local names = {}
+    if goal.allowedSources then
+        for _, s in ipairs(INCOME_SOURCES_LIST) do
+            if s.key ~= "personal_account" and goal.allowedSources[s.key] then
+                local cleanName = s.name:match("^[^%(]+"):gsub("%s+$", "")
+                table.insert(names, cleanName)
+            end
+        end
+    else
+        table.insert(names, "Все заработки")
+    end
+    if goal.allowedAccounts then
+        local accs = {}
+        for i = 1, 6 do
+            if goal.allowedAccounts[tostring(i)] then
+                table.insert(accs, "№" .. i)
+            end
+        end
+        if #accs > 0 then
+            table.insert(names, "Счёт " .. table.concat(accs, ","))
+        end
+    end
+    if #names == 0 then return "Нет источников" end
+    if #names > 2 then
+        return names[1] .. ", " .. names[2] .. " +" .. (#names - 2)
+    end
+    return table.concat(names, ", ")
+end
+
+local function ensureConfigDir()
+    if not doesDirectoryExist(CONFIG_DIR) then
+        createDirectory(CONFIG_DIR)
+    end
+end
+
+local function saveConfig()
+    if not json_ok then return end
+    ensureConfigDir()
+    local f = io.open(CONFIG_PATH, "w")
+    if f then
+        f:write(json.encode(cfg, { indent = true }))
+        f:close()
+    end
+end
+
+local function loadConfig()
+    cfg = deepCopy(DEFAULT_CONFIG)
+    if not json_ok then return end
+    local f = io.open(CONFIG_PATH, "r")
+    if f then
+        local content = f:read("*a")
+        f:close()
+        local ok, data = pcall(json.decode, content)
+        if ok and type(data) == "table" then
+            for k, v in pairs(data) do
+                cfg[k] = v
+            end
+        end
+    end
+    if not cfg.subParsers then cfg.subParsers = {} end
+    if not cfg.incomeSources then
+        cfg.incomeSources = deepCopy(DEFAULT_CONFIG.incomeSources)
+    end
+    imgui.StrCopy(bufTgToken, cfg.telegram.token or "")
+    imgui.StrCopy(bufTgChatId, cfg.telegram.chatId or "")
+    imgui.StrCopy(bufBigThreshold, tostring(cfg.telegram.bigIncomeThreshold or 5000000))
+    imgui.StrCopy(bufVcRate, tostring(cfg.ui.vcRate or 100))
+    for i = 1, 4 do
+        colAccent[i - 1] = cfg.ui.accent[i] or 1.0
+        colBg[i - 1] = cfg.ui.bg[i] or 1.0
+    end
+    sliderAlpha[0] = cfg.ui.alpha or 0.97
+    sliderRounding[0] = cfg.ui.rounding or 8.0
+end
+
+local function sendTelegramAsync(htmlText)
+    local token = cfg.telegram.token
+    local chatId = cfg.telegram.chatId
+    if not token or token == "" or not chatId or chatId == "" then return end
+
+    local utf8Text = u8(htmlText)
+    local encoded = urlEncode(utf8Text)
+    local url = string.format(
+        "https://api.telegram.org/bot%s/sendMessage?chat_id=%s&parse_mode=HTML&text=%s",
+        token, chatId, encoded
+    )
+
+    effil.thread(function(reqUrl)
+        local ok, requests = pcall(require, "requests")
+        if ok then
+            pcall(requests.post, reqUrl)
+        end
+    end)(url)
+end
+
+local function notifyGoalProgress(goal, prevPct, newPct)
+    if prevPct < 100 and newPct >= 100 and cfg.telegram.notifyComplete then
+        local msg = string.format(
+            "<b>Цель выполнена!</b>\n\n" ..
+            "<b>%s</b>\n" ..
+            "Прогресс: <code>%s</code>\n" ..
+            "Итог: <b>%s</b> / <b>%s</b>",
+            goal.title,
+            makeTextProgressBar(100),
+            formatNumber(goal.current) .. (goal.type == "auto" and "$" or (goal.type == "az" and " AZ" or "")),
+            formatNumber(goal.target) .. (goal.type == "auto" and "$" or (goal.type == "az" and " AZ" or ""))
+        )
+        sendTelegramAsync(msg)
+        return
+    end
+
+    if cfg.telegram.notifyMilestones then
+        local checkpoints = {25, 50, 75}
+        for _, cp in ipairs(checkpoints) do
+            if prevPct < cp and newPct >= cp and not goal.milestones[tostring(cp)] then
+                goal.milestones[tostring(cp)] = true
+                local remain = math.max(0, goal.target - goal.current)
+                local unit = goal.type == "auto" and "$" or (goal.type == "az" and " AZ" or "")
+                local msg = string.format(
+                    "<b>Контрольная точка (%d%%)</b>\n\n" ..
+                    "<b>%s</b>\n" ..
+                    "<code>%s</code>\n" ..
+                    "Текущее: <b>%s%s</b>\n" ..
+                    "Осталось: <b>%s%s</b>",
+                    cp, goal.title, makeTextProgressBar(newPct),
+                    formatNumber(goal.current), unit,
+                    formatNumber(remain), unit
+                )
+                sendTelegramAsync(msg)
+            end
+        end
+    end
+end
+
+local function checkAutoReset()
+    if not cfg.autoReset then return end
+    local curDay = os.date("%Y-%m-%d")
+    local curWeek = os.date("%Y-%W")
+    local curMonth = os.date("%Y-%m")
+    local changed = false
+
+    for _, g in ipairs(cfg.goals) do
+        if g.period == "day" and cfg.lastReset.day ~= curDay then
+            g.current = 0; g.pendingDeposit = 0; g.milestones = {}; g.history = {}; changed = true
+        elseif g.period == "week" and cfg.lastReset.week ~= curWeek then
+            g.current = 0; g.pendingDeposit = 0; g.milestones = {}; g.history = {}; changed = true
+        elseif g.period == "month" and cfg.lastReset.month ~= curMonth then
+            g.current = 0; g.pendingDeposit = 0; g.milestones = {}; g.history = {}; changed = true
+        end
+    end
+
+    cfg.lastReset.day = curDay
+    cfg.lastReset.week = curWeek
+    cfg.lastReset.month = curMonth
+    if changed then saveConfig() end
+end
+
+local function addIncome(amount, source, sourceKey)
+    if not amount or amount <= 0 then return end
+    if sourceKey and not isSourceEnabled(sourceKey) then return end
+
+    sessionIncome = sessionIncome + amount
+    local statKey = (sourceKey and sourceKey:match("^personal_account_")) and "personal_account" or (sourceKey or "other")
+    sessionBySource[statKey] = (sessionBySource[statKey] or 0) + amount
+    table.insert(sessionEvents, 1, { time = os.date("%H:%M:%S"), source = source or "Доход", amount = amount, key = statKey })
+    if #sessionEvents > 12 then table.remove(sessionEvents) end
+
+    if cfg.telegram.notifyBigIncome and amount >= (cfg.telegram.bigIncomeThreshold or 5000000) then
+        sendTelegramAsync(string.format(
+            "<b>Крупный заработок!</b>\nИсточник: <i>%s</i>\nСумма: <b>+%s$</b>",
+            source or "Доход", formatNumber(amount)
+        ))
+    end
+
+    local updated = false
+    for _, g in ipairs(cfg.goals) do
+        if g.type == "auto" and g.target > 0 and isGoalSourceAllowed(g, sourceKey) then
+            local isAccEvent = sourceKey and sourceKey:match("^personal_account_")
+            local accStr = getGoalAccountsStr(g)
+            local hasWork = goalHasWorkSources(g)
+
+            if isAccEvent then
+                local credit = amount
+                if hasWork then
+                    credit = math.min(amount, g.pendingDeposit or 0)
+                end
+                if credit > 0 then
+                    if hasWork then
+                        g.pendingDeposit = math.max(0, (g.pendingDeposit or 0) - credit)
+                    end
+                    local prevPct = (g.current / g.target) * 100
+                    g.current = g.current + credit
+                    g.history = g.history or {}
+                    table.insert(g.history, 1, { time = os.date("%H:%M:%S %d.%m"), source = (source or "Счёт") .. (hasWork and " (подтверждено)" or ""), amount = credit })
+                    if #g.history > 50 then table.remove(g.history) end
+                    notifyGoalProgress(g, prevPct, (g.current / g.target) * 100)
+                    updated = true
+                end
+            elseif accStr then
+                g.pendingDeposit = (g.pendingDeposit or 0) + amount
+                g.history = g.history or {}
+                table.insert(g.history, 1, { time = os.date("%H:%M:%S %d.%m"), source = (source or "Доход") .. " (в копилку)", amount = amount })
+                if #g.history > 50 then table.remove(g.history) end
+                updated = true
+            else
+                local prevPct = (g.current / g.target) * 100
+                g.current = g.current + amount
+                g.history = g.history or {}
+                table.insert(g.history, 1, { time = os.date("%H:%M:%S %d.%m"), source = source or "Доход", amount = amount })
+                if #g.history > 50 then table.remove(g.history) end
+                notifyGoalProgress(g, prevPct, (g.current / g.target) * 100)
+                updated = true
+            end
+        end
+    end
+
+    if updated then saveConfig() end
+end
+
+local function addAZ(amount, source)
+    if not amount or amount <= 0 then return end
+    if not isSourceEnabled("az_coins") then return end
+    sessionAZ = sessionAZ + amount
+    table.insert(sessionEvents, 1, { time = os.date("%H:%M:%S"), source = (source or "AZ-Coins"), amount = amount, isAZ = true })
+    if #sessionEvents > 12 then table.remove(sessionEvents) end
+
+    local updated = false
+    for _, g in ipairs(cfg.goals) do
+        if g.type == "az" and g.target > 0 then
+            local prevPct = (g.current / g.target) * 100
+            g.current = g.current + amount
+            g.history = g.history or {}
+            table.insert(g.history, 1, { time = os.date("%H:%M:%S %d.%m"), source = source or "AZ-Coins", amount = amount })
+            if #g.history > 50 then table.remove(g.history) end
+            notifyGoalProgress(g, prevPct, (g.current / g.target) * 100)
+            updated = true
+        end
+    end
+    if updated then saveConfig() end
+end
+
+function sampev.onServerMessage(color, text)
+    local clean = stripColors(text)
+    if clean:match("^%[%d+%]") or clean:match("^%[.-%]%s*%w+_%w+") then
+        return
+    end
+
+    local dropAzItemId = tonumber(clean:match("добавлен предмет:?%s*:item(%d+)[:.]"))
+    if dropAzItemId == 731 then
+        local afterItem = clean:match(":item%d+[:.](.*)$") or ""
+        local qty = tonumber(afterItem:match("(%d+)")) or 1
+        if rouletteActive then
+            if isSubParserEnabled("az_roulette") then
+                addAZ(qty, "Рулетки (AZ x" .. qty .. ")")
+            end
+        else
+            if isSubParserEnabled("az_coins_item") then
+                addAZ(qty, "Талон AZ Coins x" .. qty)
+            end
+        end
+        return
+    end
+
+    if rouletteActive and clean:find("Талон:", 1, true) and clean:find("AZ Coins", 1, true) then
+        local perOne = tonumber(clean:match("Талон:%s*%+(%d+)%s*AZ")) or 1
+        local qty = tonumber(clean:match("%((%d+)%s*шт%.?%)")) or 1
+        if isSubParserEnabled("az_roulette") then
+            addAZ(perOne * qty, "Рулетки (AZ x" .. qty .. ")")
+        end
+        return
+    end
+    if rouletteActive and clean:find("Вы получили", 1, true) then
+        local rAz = clean:match("%+?%s*(%d+)%s*AZ")
+        if rAz then
+            if isSubParserEnabled("az_roulette") then
+                addAZ(tonumber(rAz), "Рулетки (AZ)")
+            end
+            return
+        end
+    end
+
+    -- Парсинг AZ-Coins (PayDay, VIP, Монеты, Талоны, Пенсия)
+    if clean:find("Баланс на донат", 1, true) then
+        local pdAz = clean:match("%+%s*(%d+)%s*AZ")
+        if pdAz and isSubParserEnabled("az_payday") then
+            addAZ(tonumber(pdAz), "PayDay (AZ)")
+        end
+        return
+    end
+    if clean:find("пенсию бывшего администратора", 1, true) then
+        local n = clean:match("размере (%d+) AZ")
+        if n and isSubParserEnabled("az_pension") then
+            addAZ(tonumber(n), "Пенсия (AZ)")
+        end
+        return
+    end
+    if clean:find("AZ COINS на баланс аккаунта", 1, true) then
+        local n = clean:match("%+(%d+) AZ COINS")
+        local lbl = clean:find("Монет Контейнера", 1, true) and "Монеты Контейнера" or (clean:find("Монет таксиста", 1, true) and "Монеты таксиста" or "Монеты (AZ COINS)")
+        if n and isSubParserEnabled("az_coins_item") then
+            addAZ(tonumber(n), lbl)
+        end
+        return
+    end
+    if clean:find("Талон:", 1, true) and clean:find("AZ Coins", 1, true) then
+        local perOne = tonumber(clean:match("Талон:%s*%+(%d+)%s*AZ")) or 1
+        local qty = tonumber(clean:match("%((%d+)%s*шт%.?%)")) or 1
+        if isSubParserEnabled("az_coins_item") then
+            addAZ(perOne * qty, "Талон AZ Coins x" .. qty)
+        end
+        return
+    end
+    if clean:find("Монету Новой Мафии", 1, true) then
+        local n = clean:match("%+(%d+) AZ")
+        if n and isSubParserEnabled("az_mafia") then
+            addAZ(tonumber(n), "Монета Новой Мафии")
+        end
+        return
+    end
+    local azVip = clean:match("Вы получили (%d+) AZ")
+    if azVip and not clean:find("донат", 1, true) then
+        local vipLabel = clean:match("^%[([^%]]+)%]") or "VIP / Бонус"
+        if isSubParserEnabled("az_vip") then
+            addAZ(tonumber(azVip), vipLabel .. " (AZ)")
+        end
+        return
+    end
+
+    if clean:find("Общая заработная плата", 1, true) or clean:find("Получено с зарплаты", 1, true) then
+        local sal = clean:match("(%d[%d%.%,]*)")
+        if sal then
+            if isSubParserEnabled("payday_salary") then addIncome(parseMoney(sal), "PayDay (Зарплата)", "payday") end
+            return
+        end
+    end
+
+    if clean:find("Дивидентный договор", 1, true) or clean:find("Дивидендный договор", 1, true) then
+        local divSum = clean:match("%+.-(%d[%d%.%,]*)") or clean:match("получили.-(%d[%d%.%,]*)")
+        if divSum then
+            if isSubParserEnabled("payday_dividend") then addIncome(parseMoney(divSum), "PayDay (Дивидендный договор)", "payday") end
+            return
+        end
+    end
+
+    if clean:find("Текущая сумма на депозите", 1, true) or clean:find("Получено с депозита", 1, true) then
+        local dep = clean:match("%+.-(%d[%d%.%,]*)") or clean:match("Получено с депозита.-(%d[%d%.%,]*)")
+        if dep then
+            if isSubParserEnabled("payday_deposit") then addIncome(parseMoney(dep), "PayDay (Депозит)", "payday") end
+            return
+        end
+    end
+
+    if clean:find("Вы пополнили личный сч", 1, true) then
+        local accNum, accSum = clean:match("сч[её]т.-(%d+)%s+на.-(%d[%d%.%,]*)")
+        if accNum and accSum then
+            if isSubParserEnabled("acc_deposit") then addIncome(parseMoney(accSum), "Личный счёт №" .. accNum, "personal_account_" .. accNum) end
+            return
+        end
+    end
+
+    if clean:find("купил у вас", 1, true) and clean:find("вы получили", 1, true) then
+        local sum = clean:match("вы получили.-(%d[%d%.%,]*)%s+от продажи")
+        if sum then
+            if isSubParserEnabled("shop_sell_msg") then addIncome(parseMoney(sum), "Продажа в лавке", "shop_sell") end
+            return
+        end
+    end
+
+    if clean:find("Вы успешно продали", 1, true) and clean:find("с продажи получили", 1, true) then
+        local sum = clean:match("с продажи получили.-(%d[%d%.%,]*)")
+        if sum then
+            if isSubParserEnabled("buyer_sell_msg") then addIncome(parseMoney(sum), "Продажа скупу", "buyer_sell") end
+            return
+        end
+    end
+
+    local itemMarket = clean:match("^%[Item Market%].+начислено%s*%$?([%d%.%,]+)")
+    if itemMarket then
+        if isSubParserEnabled("rent_itemmarket") then addIncome(parseMoney(itemMarket), "Item Market", "rent") end
+        return
+    end
+    local rent = clean:match("аренду игроку.+%s([%d%.%,]+)%$?")
+    if rent then
+        if isSubParserEnabled("rent_direct") then addIncome(parseMoney(rent), "Аренда", "rent") end
+        return
+    end
+
+    local taxiPaid = clean:match("^%[Такси%] Клиент оплатил:%s*%S-([%d%.]+)")
+    if taxiPaid then
+        if isSubParserEnabled("taxi_order") then addIncome(parseMoney(taxiPaid), "Такси", "taxi") end
+        return
+    end
+    local incPaid = clean:match("^%[Инкассатор%] Получено за обслуживание банкомата:.-(%d[%d%.]*)")
+    if incPaid then
+        if isSubParserEnabled("incass_atm") then addIncome(parseMoney(incPaid), "Инкассатор", "incass") end
+        return
+    end
+
+    local earned = clean:match("Вы заработали%s*%$?([%d%.%,]+)")
+        or clean:match("Вы получили%s*%$?([%d%.%,]+)%$?%s+за")
+        or clean:match("Вы успешно продали бочку.+%s([%d%.%,]+)%$")
+        or clean:match("чаевые в размере%s*%$?([%d%.%,]+)")
+    if earned then
+        if isSubParserEnabled("other_work") or isSubParserEnabled("other_oil") then addIncome(parseMoney(earned), "Работа / Рейс", "other") end
+        return
+    end
+
+    local stockItemId = tonumber(clean:match("добавлен предмет:?%s*:item(%d+)[:.]"))
+    if stockItemId and STOCKS[stockItemId] then
+        local qty = tonumber(clean:match("%((%d+)%s*шт%.?%)")) or tonumber(clean:match("x(%d+)")) or 1
+        local price = getStockPrice(stockItemId)
+        if isSubParserEnabled("incass_stocks") then addIncome(qty * price, STOCKS[stockItemId].name .. " x" .. qty, "incass") end
+        return
+    end
+    if clean:find("Вы забрали предмет", 1, true) then
+        for sId, sInfo in pairs(STOCKS) do
+            if clean:find(sInfo.ticker, 1, true) or clean:find(sInfo.name, 1, true) then
+                local qty = tonumber(clean:match("%((%d+)%s*шт%.?%)")) or tonumber(clean:match("x(%d+)")) or 1
+                if isSubParserEnabled("incass_stocks") then addIncome(qty * getStockPrice(sId), sInfo.name .. " x" .. qty, "incass") end
+                return
+            end
+        end
+    end
+
+    for resName, info in pairs(RESOURCE_PRICES) do
+        if clean:find(resName, 1, true) and (clean:find("добавлен предмет") or clean:find("получили") or clean:find("собрали") or clean:find("добыли")) then
+            local qty = tonumber(clean:match("%((%d+)%s*шт%.?%)")) or tonumber(clean:match("x(%d+)")) or tonumber(clean:match("(%d+)%s*шт")) or 1
+            if isSubParserEnabled(info.sub) then addIncome(qty * info.price, resName .. " x" .. qty, info.source) end
+            return
+        end
+    end
+end
+
+function sampev.onShowDialog(id, style, title, button1, button2, text)
+    if not rouletteActive then return end
+    if text:find("Поздравляем с получением:", 1, true) then
+        local cleanDlg = stripColors(text)
+        local rAz = cleanDlg:match("(%d+)%s*AZ")
+        if rAz and isSubParserEnabled("az_roulette") then
+            addAZ(tonumber(rAz), "Рулетки (AZ)")
+        end
+    end
+end
+
+function onReceivePacket(id, bs)
+    if id == 220 then
+        raknetBitStreamReadInt8(bs)
+        if raknetBitStreamReadInt8(bs) == 17 then
+            raknetBitStreamReadInt32(bs)
+            local lenCall = raknetBitStreamReadInt32(bs)
+            if lenCall > 0 and lenCall < 16384 then
+                local textCall = raknetBitStreamReadString(bs, lenCall)
+                local eventCall, dataCall = textCall:match("window%.executeEvent%('([%w.]+)', (.*)%)")
+                if eventCall == "event.setActiveView" and dataCall then
+                    rouletteActive = dataCall:find("CrateRoulette", 1, true) and true or false
+                end
+            end
+        end
+    end
+end
+
+local function getAccentU32(alpha)
+    return imgui.ColorConvertFloat4ToU32(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], alpha or 1.0))
+end
+
+local function drawPill(dl, pos, text, bgCol, borderCol, textCol)
+    local ts = imgui.CalcTextSize(text)
+    local w = ts.x + 14
+    local h = 20
+    dl:AddRectFilled(pos, imgui.ImVec2(pos.x + w, pos.y + h), bgCol, 6.0)
+    if borderCol then
+        dl:AddRect(pos, imgui.ImVec2(pos.x + w, pos.y + h), borderCol, 6.0, 0, 1.0)
+    end
+    dl:AddText(imgui.ImVec2(pos.x + 7, pos.y + 3), textCol, text)
+    return w
+end
+
+local function drawGradientBar(dl, pos, w, h, pct, c1, c2)
+    dl:AddRectFilled(pos, imgui.ImVec2(pos.x + w, pos.y + h), 0x1AFFFFFF, h / 2)
+    if pct > 0 then
+        local fillW = math.max(h, w * (math.min(100, pct) / 100))
+        dl:AddRectFilledMultiColor(pos, imgui.ImVec2(pos.x + fillW, pos.y + h), c1, c2, c2, c1)
+    end
+end
+
+local function getPeriodMoney(period)
+    local cur, tgt = 0, 0
+    for _, g in ipairs(cfg.goals) do
+        if g.period == period and g.type == "auto" then
+            cur = cur + (g.current or 0)
+            tgt = tgt + (g.target or 0)
+        end
+    end
+    return cur, tgt
+end
+
+local function drawIconBadge(dl, center, radius, iconStr, r, g, b)
+    local bgCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(r, g, b, 0.16))
+    local borderCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(r, g, b, 0.55))
+    local textCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(r, g, b, 1.0))
+    dl:AddCircleFilled(center, radius, bgCol, 28)
+    dl:AddCircle(center, radius, borderCol, 28, 1.2)
+    local ts = imgui.CalcTextSize(iconStr)
+    dl:AddText(imgui.ImVec2(center.x - ts.x / 2, center.y - ts.y / 2), textCol, iconStr)
+end
+
+local function toggleSwitch(id, stateBool)
+    local p = imgui.GetCursorScreenPos()
+    local dl = imgui.GetWindowDrawList()
+    local w, h = 38, 20
+    local r = h / 2
+    local clicked = imgui.InvisibleButton("##sw_" .. id, imgui.ImVec2(w, h))
+    local on = stateBool[0]
+    local bgCol = on and getAccentU32(1.0) or 0xFF333338
+    dl:AddRectFilled(p, imgui.ImVec2(p.x + w, p.y + h), bgCol, r)
+    local knobX = on and (p.x + w - r) or (p.x + r)
+    dl:AddCircleFilled(imgui.ImVec2(knobX, p.y + r), r - 2.5, 0xFFFFFFFF, 20)
+    if clicked then
+        stateBool[0] = not stateBool[0]
+    end
+    return clicked
+end
+
+local function applyStyle()
+    local style = imgui.GetStyle()
+    local colors = style.Colors
+    local clr = imgui.Col
+    local ImVec4 = imgui.ImVec4
+    local acc = colAccent
+    local bg = colBg
+
+    style.WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
+    style.ScrollbarSize = 8.0
+    style.WindowRounding = sliderRounding[0]
+    style.ChildRounding = sliderRounding[0]
+    style.FrameRounding = math.max(4.0, sliderRounding[0] - 2.0)
+    style.PopupRounding = sliderRounding[0]
+    style.FramePadding = imgui.ImVec2(8, 5)
+    style.WindowPadding = imgui.ImVec2(0, 0)
+    style.ItemSpacing = imgui.ImVec2(8.0, 6.0)
+    style.ScrollbarRounding = 4.0
+    style.GrabMinSize = 10.0
+    style.GrabRounding = 4.0
+    style.ButtonTextAlign = imgui.ImVec2(0.5, 0.5)
+
+    colors[clr.Text]                 = ImVec4(0.95, 0.95, 0.95, 1.00)
+    colors[clr.TextDisabled]         = ImVec4(0.52, 0.54, 0.56, 1.00)
+    colors[clr.WindowBg]             = ImVec4(bg[0], bg[1], bg[2], sliderAlpha[0])
+    colors[clr.ChildBg]              = ImVec4(0.10, 0.10, 0.10, 0.00)
+    colors[clr.PopupBg]              = ImVec4(0.09, 0.09, 0.09, 0.98)
+    colors[clr.Border]               = ImVec4(0.17, 0.18, 0.19, 1.00)
+    colors[clr.BorderShadow]         = ImVec4(0.00, 0.00, 0.00, 0.00)
+    colors[clr.FrameBg]              = ImVec4(0.14, 0.14, 0.15, 1.00)
+    colors[clr.FrameBgHovered]       = ImVec4(0.20, 0.20, 0.22, 1.00)
+    colors[clr.FrameBgActive]        = ImVec4(acc[0], acc[1], acc[2], 0.28)
+    colors[clr.TitleBg]              = ImVec4(0.05, 0.05, 0.05, 1.00)
+    colors[clr.TitleBgActive]        = ImVec4(0.07, 0.07, 0.07, 1.00)
+    colors[clr.CheckMark]            = ImVec4(acc[0], acc[1], acc[2], 1.00)
+    colors[clr.SliderGrab]           = ImVec4(acc[0], acc[1], acc[2], 0.90)
+    colors[clr.SliderGrabActive]     = ImVec4(acc[0], acc[1], acc[2], 1.00)
+    colors[clr.Button]               = ImVec4(0.15, 0.16, 0.17, 1.00)
+    colors[clr.ButtonHovered]        = ImVec4(acc[0], acc[1], acc[2], 0.30)
+    colors[clr.ButtonActive]         = ImVec4(acc[0], acc[1], acc[2], 0.50)
+    colors[clr.Header]               = ImVec4(0.16, 0.16, 0.18, 1.00)
+    colors[clr.HeaderHovered]        = ImVec4(acc[0], acc[1], acc[2], 0.25)
+    colors[clr.HeaderActive]         = ImVec4(acc[0], acc[1], acc[2], 0.45)
+    colors[clr.Separator]            = ImVec4(0.16, 0.16, 0.18, 1.00)
+    colors[clr.PlotHistogram]        = ImVec4(acc[0], acc[1], acc[2], 0.92)
+    colors[clr.ScrollbarBg]          = ImVec4(0.04, 0.04, 0.04, 0.40)
+    colors[clr.ScrollbarGrab]        = ImVec4(0.22, 0.22, 0.24, 1.00)
+    colors[clr.ScrollbarGrabHovered] = ImVec4(0.32, 0.32, 0.35, 1.00)
+    colors[clr.ScrollbarGrabActive]  = ImVec4(acc[0], acc[1], acc[2], 1.00)
+end
+
+local function drawRingChart(center, radius, thickness, pct, label, sublabel)
+    local dl = imgui.GetWindowDrawList()
+    local acc = getAccentU32(1.0)
+    local bgCol = 0x1AFFFFFF
+
+    dl:AddCircle(center, radius, bgCol, 48, thickness)
+    if pct > 0 then
+        local startAngle = -math.pi / 2
+        local endAngle = startAngle + (math.min(100, pct) / 100) * (2 * math.pi)
+        dl:PathArcTo(center, radius, startAngle, endAngle, 48)
+        dl:PathStroke(acc, 0, thickness)
+    end
+
+    local pctText = string.format("%d%%", math.floor(pct))
+    local ts = imgui.CalcTextSize(pctText)
+    dl:AddText(imgui.ImVec2(center.x - ts.x / 2, center.y - ts.y / 2 - 6), 0xFFFFFFFF, pctText)
+
+    local ls = imgui.CalcTextSize(u8(label))
+    dl:AddText(imgui.ImVec2(center.x - ls.x / 2, center.y + radius + 10), 0xFFCCCCCC, u8(label))
+    if sublabel then
+        local ss = imgui.CalcTextSize(u8(sublabel))
+        dl:AddText(imgui.ImVec2(center.x - ss.x / 2, center.y + 8), 0xFF999999, u8(sublabel))
+    end
+end
+
+local function getPeriodStats(period)
+    local count, done, sumPct = 0, 0, 0
+    for _, g in ipairs(cfg.goals) do
+        if g.period == period then
+            count = count + 1
+            local p = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
+            sumPct = sumPct + p
+            if p >= 100 then done = done + 1 end
+        end
+    end
+    return count, done, count > 0 and (sumPct / count) or 0
+end
+
+local function openGoalModal(goal)
+    if goal then
+        editGoalId = goal.id
+        imgui.StrCopy(bufTitle, u8(goal.title))
+        imgui.StrCopy(bufDesc, u8(goal.description or ""))
+        imgui.StrCopy(bufDeadline, u8(goal.deadline or ""))
+        imgui.StrCopy(bufTarget, formatNumber(goal.target))
+        bufPeriod[0] = goal.period == "day" and 0 or (goal.period == "week" and 1 or 2)
+        bufType[0] = goal.type == "auto" and 0 or (goal.type == "az" and 1 or 2)
+        for i = 1, 6 do
+            bufAllowedAccounts[i] = goal.allowedAccounts and (goal.allowedAccounts[tostring(i)] == true) or false
+        end
+        for _, s in ipairs(INCOME_SOURCES_LIST) do
+            if goal.allowedSources then
+                bufAllowedSources[s.key] = (goal.allowedSources[s.key] == true) or (s.key == "payday" and (goal.allowedSources.payday_salary == true or goal.allowedSources.payday_deposit == true))
+            else
+                bufAllowedSources[s.key] = true
+            end
+        end
+    else
+        editGoalId = nil
+        imgui.StrCopy(bufTitle, "")
+        imgui.StrCopy(bufDesc, "")
+        imgui.StrCopy(bufDeadline, "")
+        imgui.StrCopy(bufTarget, "10.000.000")
+        bufPeriod[0] = math.min(2, currentTab - 1)
+        bufType[0] = 0
+        for i = 1, 6 do
+            bufAllowedAccounts[i] = false
+        end
+        for _, s in ipairs(INCOME_SOURCES_LIST) do
+            bufAllowedSources[s.key] = true
+        end
+    end
+    showAddModal[0] = true
+end
+
+local function openAmountModal(goal)
+    amountGoalId = goal.id
+    imgui.StrCopy(bufAddAmount, "")
+    showAmountModal[0] = true
+end
+
+local function renderGoalsTab(period)
+    local cnt, done, avgPct = getPeriodStats(period)
+
+    local pCur, pTgt = getPeriodMoney(period)
+    local pRemain = math.max(0, pTgt - pCur)
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.09, 0.095, 0.105, 1.0))
+    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.45))
+    imgui.BeginChild("PeriodSummaryCard", imgui.ImVec2(0, 86), true)
+    imgui.PopStyleColor(2)
+
+    local sumDl = imgui.GetWindowDrawList()
+    local sumSp = imgui.GetCursorScreenPos()
+    drawRingChart(imgui.ImVec2(sumSp.x + 42, sumSp.y + 42), 26, 5, avgPct, "", nil)
+
+    imgui.SetCursorPos(imgui.ImVec2(84, 12))
+    imgui.TextDisabled("%s", u8("Выполнено целей: " .. done .. " из " .. cnt))
+    imgui.SameLine(0, 18)
+    imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", u8("За сессию: +") .. formatMoneyStr(sessionIncome) .. (sessionAZ > 0 and (" | +" .. formatNumber(sessionAZ) .. " AZ") or ""))
+
+    imgui.SetCursorPos(imgui.ImVec2(84, 34))
+    if pTgt > 0 then
+        imgui.TextColored(imgui.ImVec4(0.95, 0.95, 0.98, 1.0), "%s", u8("Накоплено: " .. formatNumber(pCur) .. "$ / " .. formatNumber(pTgt) .. "$"))
+        imgui.SameLine(0, 14)
+        imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.20, 1.0), "%s", u8("Осталось: " .. formatNumber(pRemain) .. "$"))
+    else
+        imgui.TextDisabled(u8"Добавьте автоматическую цель, чтобы отслеживать сумму периода")
+    end
+
+    imgui.SetCursorPos(imgui.ImVec2(84, 54))
+    if imgui.Button(fa.PLUS .. u8" Добавить цель", imgui.ImVec2(145, 26)) then
+        openGoalModal(nil)
+    end
+    imgui.SameLine()
+    local viewLabel = cfg.viewMode == "cards" and (fa.TABLE .. u8" Таблица") or ((fa.TABLE_CELLS_LARGE or fa.LIST or "") .. u8" Карточки")
+    if imgui.Button(viewLabel, imgui.ImVec2(115, 26)) then
+        cfg.viewMode = cfg.viewMode == "cards" and "table" or "cards"
+        saveConfig()
+    end
+    imgui.SameLine()
+    if imgui.Button(fa.ROTATE_LEFT .. u8" Сбросить", imgui.ImVec2(115, 26)) then
+        for _, g in ipairs(cfg.goals) do
+            if g.period == period then
+                g.current = 0; g.pendingDeposit = 0; g.milestones = {}; g.history = {}
+            end
+        end
+        saveConfig()
+    end
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+    imgui.BeginChild("GoalsList", imgui.ImVec2(0, 0), false)
+
+    if cfg.viewMode == "table" then
+        local availW = imgui.GetContentRegionAvail().x
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("GoalsTableWrap", imgui.ImVec2(0, 0), true)
+        imgui.PopStyleColor()
+
+        local dl = imgui.GetWindowDrawList()
+        local x0 = imgui.GetCursorScreenPos().x
+        local colX = { 14, 185, 330, 415, 550, 600 }
+
+        imgui.SetCursorPos(imgui.ImVec2(colX[1], 10))
+        imgui.TextDisabled(u8"Название")
+        imgui.SameLine(colX[2]); imgui.TextDisabled(u8"Описание")
+        imgui.SameLine(colX[3]); imgui.TextDisabled(u8"Срок")
+        imgui.SameLine(colX[4]); imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), u8"• Прогресс")
+        imgui.SameLine(colX[5]); imgui.TextColored(imgui.ImVec4(0.35, 0.72, 0.95, 1.0), u8"• %")
+        imgui.SameLine(colX[6]); imgui.TextDisabled(u8"Действия")
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.Separator()
+
+        local rowIdx = 0
+        for idx, g in ipairs(cfg.goals) do
+            if g.period == period then
+                rowIdx = rowIdx + 1
+                local pct = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
+                local unit = g.type == "auto" and "$" or (g.type == "az" and " AZ" or "")
+                local descText = (g.description and g.description ~= "") and g.description or "-"
+                local dlText = (g.deadline and g.deadline ~= "") and g.deadline or (g.period == "day" and "День" or (g.period == "week" and "Неделя" or "Месяц"))
+                if #descText > 22 then descText = descText:sub(1, 20) .. ".." end
+
+                local rowStart = imgui.GetCursorScreenPos()
+                if rowIdx % 2 == 0 then
+                    dl:AddRectFilled(imgui.ImVec2(x0 + 6, rowStart.y), imgui.ImVec2(x0 + availW - 6, rowStart.y + 46), 0x0AFFFFFF, 6.0)
+                end
+
+                imgui.SetCursorPosX(colX[1])
+                imgui.SetCursorPosY(imgui.GetCursorPosY() + 6)
+                imgui.Text(u8(g.title))
+
+                imgui.SameLine(colX[2])
+                imgui.TextDisabled(u8(descText))
+
+                imgui.SameLine(colX[3])
+                local pillPos = imgui.GetCursorScreenPos()
+                dl:AddRectFilled(imgui.ImVec2(pillPos.x - 4, pillPos.y - 2), imgui.ImVec2(pillPos.x + 68, pillPos.y + 18), 0x16FFFFFF, 6.0)
+                dl:AddRect(imgui.ImVec2(pillPos.x - 4, pillPos.y - 2), imgui.ImVec2(pillPos.x + 68, pillPos.y + 18), 0x28FFFFFF, 6.0)
+                imgui.Text(u8(dlText))
+
+                imgui.SameLine(colX[4])
+                local progPos = imgui.GetCursorScreenPos()
+                imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), string.format("%s / %s%s", formatNumber(g.current), formatNumber(g.target), unit))
+                dl:AddRectFilled(imgui.ImVec2(progPos.x, progPos.y + 18), imgui.ImVec2(progPos.x + 125, progPos.y + 21), 0x1AFFFFFF, 1.5)
+                if pct > 0 then
+                    local barCol = pct >= 100 and 0xFF2ED573 or getAccentU32(1.0)
+                    dl:AddRectFilled(imgui.ImVec2(progPos.x, progPos.y + 18), imgui.ImVec2(progPos.x + 125 * (pct / 100), progPos.y + 21), barCol, 1.5)
+                end
+
+                imgui.SameLine(colX[5])
+                imgui.Text(string.format("%.0f%%", pct))
+
+                imgui.SameLine(colX[6])
+                imgui.PushIDInt(g.id)
+                local inHud = g.inOverlay == true
+                if inHud then imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.45)) end
+                if imgui.SmallButton(inHud and (fa.EYE or "HUD") or (fa.EYE_SLASH or "HUD")) then
+                    g.inOverlay = not inHud
+                    saveConfig()
+                end
+                if inHud then imgui.PopStyleColor() end
+                imgui.SameLine()
+                if imgui.SmallButton(u8"Ввод") then openAmountModal(g) end
+                imgui.SameLine()
+                if g.type == "manual" then
+                    if imgui.SmallButton("+") then
+                        local prev = pct
+                        g.current = g.current + 1
+                        notifyGoalProgress(g, prev, (g.current / g.target) * 100)
+                        saveConfig()
+                    end
+                    imgui.SameLine()
+                    if imgui.SmallButton("-") and g.current > 0 then
+                        g.current = g.current - 1
+                        saveConfig()
+                    end
+                    imgui.SameLine()
+                end
+                if imgui.SmallButton(fa.PEN) then openGoalModal(g) end
+                imgui.SameLine()
+                if imgui.SmallButton(fa.TRASH) then
+                    table.remove(cfg.goals, idx)
+                    saveConfig()
+                    imgui.PopID()
+                    break
+                end
+                imgui.PopID()
+
+                imgui.SetCursorPosX(colX[1])
+                imgui.TextDisabled(u8(getGoalSourcesLabel(g)))
+                imgui.Separator()
+            end
+        end
+        imgui.EndChild()
+    else
+        for idx, g in ipairs(cfg.goals) do
+            if g.period == period then
+                local pct = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
+                local unit = g.type == "auto" and "$" or (g.type == "az" and " AZ" or "")
+                local isExp = expandedGoals[g.id] == true
+                local histCount = (g.history and #g.history or 0)
+                local extraLines = ((g.description and g.description ~= "") and 1 or 0) + ((g.deadline and g.deadline ~= "") and 1 or 0)
+                local pend = g.pendingDeposit or 0
+                local pendH = pend > 0 and 18 or 0
+                local rowsShown = math.min(6, math.max(1, histCount))
+                local metaH = ((g.description and g.description ~= "") or (g.deadline and g.deadline ~= "")) and 26 or 0
+                local cardH = isExp and (104 + pendH + metaH + rowsShown * 24) or (88 + pendH)
+
+                imgui.PushIDInt(g.id)
+                imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+                if pct >= 100 then
+                    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.84, 0.45, 0.65))
+                else
+                    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.19, 0.21, 1.0))
+                end
+                imgui.BeginChild("Card_" .. g.id, imgui.ImVec2(0, cardH), true)
+                imgui.PopStyleColor(2)
+
+                local sp = imgui.GetCursorScreenPos()
+                local dl = imgui.GetWindowDrawList()
+                local cardW = imgui.GetWindowWidth()
+                if pct >= 100 then
+                    drawIconBadge(dl, imgui.ImVec2(sp.x + 26, sp.y + 32), 16, getFaIcon("CHECK"), 0.18, 0.84, 0.45)
+                elseif g.type == "auto" then
+                    drawIconBadge(dl, imgui.ImVec2(sp.x + 26, sp.y + 32), 16, getFaIcon("BULLSEYE"), colAccent[0], colAccent[1], colAccent[2])
+                elseif g.type == "az" then
+                    drawIconBadge(dl, imgui.ImVec2(sp.x + 26, sp.y + 32), 16, getFaIcon("COINS"), 0.95, 0.72, 0.15)
+                else
+                    drawIconBadge(dl, imgui.ImVec2(sp.x + 26, sp.y + 32), 16, getFaIcon("LIST_CHECK"), 0.25, 0.65, 0.95)
+                end
+
+                imgui.SetCursorPos(imgui.ImVec2(54, 10))
+                if imgui.Selectable(u8((isExp and "v  " or ">  ") .. g.title), false, 0, imgui.ImVec2(cardW - 275, 20)) then
+                    expandedGoals[g.id] = not isExp
+                end
+
+                imgui.SameLine(cardW - 215)
+                local inHud = g.inOverlay == true
+                if inHud then imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.45)) end
+                if imgui.SmallButton(inHud and (fa.EYE or "HUD") or (fa.EYE_SLASH or "HUD")) then
+                    g.inOverlay = not inHud
+                    saveConfig()
+                end
+                if inHud then imgui.PopStyleColor() end
+                imgui.SameLine()
+                if imgui.SmallButton(u8"Ввод") then openAmountModal(g) end
+                imgui.SameLine()
+                if g.type == "manual" then
+                    if imgui.SmallButton("+1") then
+                        local prev = pct
+                        g.current = g.current + 1
+                        notifyGoalProgress(g, prev, (g.current / g.target) * 100)
+                        saveConfig()
+                    end
+                    imgui.SameLine()
+                    if imgui.SmallButton("-1") and g.current > 0 then
+                        g.current = g.current - 1
+                        saveConfig()
+                    end
+                    imgui.SameLine()
+                end
+                if imgui.SmallButton(fa.PEN) then openGoalModal(g) end
+                imgui.SameLine()
+                if imgui.SmallButton(fa.TRASH) then
+                    table.remove(cfg.goals, idx)
+                    saveConfig()
+                    imgui.EndChild()
+                    imgui.PopID()
+                    break
+                end
+
+                imgui.SetCursorPos(imgui.ImVec2(54, 31))
+                local pTagPos = imgui.GetCursorScreenPos()
+                local tagTxt = g.type == "auto" and u8"АВТО" or (g.type == "az" and u8"АВТО AZ" or u8"РУЧНАЯ")
+                local tagBg = g.type == "auto" and getAccentU32(0.18) or (g.type == "az" and 0x24F59E0B or 0x283585F5)
+                local tagBd = g.type == "auto" and getAccentU32(0.55) or (g.type == "az" and 0x77F59E0B or 0x803585F5)
+                local tagTc = g.type == "auto" and getAccentU32(1.0) or (g.type == "az" and 0xFFFBBF24 or 0xFF60A5FA)
+                local tw1 = drawPill(dl, pTagPos, tagTxt, tagBg, tagBd, tagTc)
+
+                local rem = math.max(0, g.target - g.current)
+                local remTxt = pct >= 100 and u8"ВЫПОЛНЕНО" or u8("Осталось: " .. formatNumber(rem) .. unit)
+                local remBg = pct >= 100 and 0x282ED573 or 0x22F59E0B
+                local remBd = pct >= 100 and 0x882ED573 or 0x77F59E0B
+                local remTc = pct >= 100 and 0xFF2ED573 or 0xFFFBBF24
+                local tw2 = drawPill(dl, imgui.ImVec2(pTagPos.x + tw1 + 6, pTagPos.y), remTxt, remBg, remBd, remTc)
+
+                imgui.SetCursorPos(imgui.ImVec2(54 + tw1 + tw2 + 16, 33))
+                imgui.TextDisabled("%s", u8(getGoalSourcesLabel(g)))
+                local progStr = string.format("%s / %s%s (%.1f%%)", formatNumber(g.current), formatNumber(g.target), unit, pct)
+                imgui.SameLine(cardW - 16 - imgui.CalcTextSize(progStr).x)
+                imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", progStr)
+
+                imgui.SetCursorPos(imgui.ImVec2(54, 56))
+                local bp = imgui.GetCursorScreenPos()
+                local bw = cardW - 70
+                local cStart = pct >= 100 and 0xFF10B981 or getAccentU32(0.95)
+                local cEnd   = pct >= 100 and 0xFF34D399 or 0xFF38BDF8
+                drawGradientBar(dl, bp, bw, 8, pct, cStart, cEnd)
+                if pend > 0 then
+                    local accStr = getGoalAccountsStr(g) or "счёт"
+                    imgui.SetCursorPos(imgui.ImVec2(54, 68))
+                    imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", u8(string.format("Пополнить %s: +%s$", accStr, formatNumber(pend))))
+                end
+
+                if isExp then
+                    imgui.SetCursorPosY(74 + pendH)
+                    imgui.Separator()
+                    if metaH > 0 then
+                        imgui.SetCursorPosX(54)
+                        if g.deadline and g.deadline ~= "" then
+                            local dp = imgui.GetCursorScreenPos()
+                            local dlTxt = u8("Срок: " .. g.deadline)
+                            local dw = imgui.CalcTextSize(dlTxt).x + 14
+                            dl:AddRectFilled(imgui.ImVec2(dp.x, dp.y), imgui.ImVec2(dp.x + dw, dp.y + 19), 0x18FFFFFF, 5.0)
+                            dl:AddRect(imgui.ImVec2(dp.x, dp.y), imgui.ImVec2(dp.x + dw, dp.y + 19), 0x28FFFFFF, 5.0)
+                            dl:AddText(imgui.ImVec2(dp.x + 7, dp.y + 2), 0xFFCCCCCC, dlTxt)
+                            imgui.Dummy(imgui.ImVec2(dw + 8, 20))
+                            imgui.SameLine()
+                        end
+                        if g.description and g.description ~= "" then
+                            imgui.TextDisabled("%s", u8(g.description))
+                        end
+                    end
+                    if histCount == 0 then
+                        imgui.SetCursorPosX(54)
+                        imgui.TextDisabled(u8"История начислений пока пуста")
+                    else
+                        for hIdx = 1, math.min(6, histCount) do
+                            local h = g.history[hIdx]
+                            imgui.SetCursorPosX(54)
+                            local rp = imgui.GetCursorScreenPos()
+                            local rw = cardW - 70
+                            dl:AddRectFilled(rp, imgui.ImVec2(rp.x + rw, rp.y + 21), (hIdx % 2 == 1) and 0x0CFFFFFF or 0x05FFFFFF, 5.0)
+                            dl:AddRectFilled(imgui.ImVec2(rp.x + 4, rp.y + 2), imgui.ImVec2(rp.x + 104, rp.y + 19), 0x16FFFFFF, 4.0)
+                            dl:AddText(imgui.ImVec2(rp.x + 10, rp.y + 3), 0xFFAAAAAA, h.time)
+                            dl:AddText(imgui.ImVec2(rp.x + 112, rp.y + 3), 0xFFEEEEEE, u8(h.source))
+                            local sumStr = "+" .. formatNumber(h.amount) .. unit
+                            local sw = imgui.CalcTextSize(sumStr).x
+                            dl:AddText(imgui.ImVec2(rp.x + rw - sw - 8, rp.y + 3), getAccentU32(1.0), sumStr)
+                            imgui.Dummy(imgui.ImVec2(rw, 23))
+                        end
+                    end
+                end
+                imgui.EndChild()
+                imgui.PopID()
+            end
+        end
+    end
+
+    imgui.EndChild()
+end
+
+local function renderIncomeSourcesTab()
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("SourcesHeaderCard", imgui.ImVec2(0, 56), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 10))
+    imgui.Text(u8"Фильтр источников заработка")
+    imgui.SetCursorPos(imgui.ImVec2(14, 30))
+    imgui.TextDisabled(u8"Отключите ненужные источники, чтобы они не засчитывались в цели")
+    imgui.SameLine(imgui.GetWindowWidth() - 270)
+    imgui.SetCursorPosY(14)
+    if imgui.Button(u8"Включить все", imgui.ImVec2(120, 28)) then
+        for _, s in ipairs(INCOME_SOURCES_LIST) do cfg.incomeSources[s.key] = true end
+        saveConfig()
+    end
+    imgui.SameLine()
+    if imgui.Button(u8"Отключить все", imgui.ImVec2(125, 28)) then
+        for _, s in ipairs(INCOME_SOURCES_LIST) do cfg.incomeSources[s.key] = false end
+        saveConfig()
+    end
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+    imgui.BeginChild("SourcesGrid", imgui.ImVec2(0, 0), false)
+    local availW = imgui.GetContentRegionAvail().x
+    local cols = 2
+    local cardW = (availW - 10) / cols
+
+    for idx, s in ipairs(INCOME_SOURCES_LIST) do
+        local enabled = isSourceEnabled(s.key)
+        local cb = imgui.new.bool(enabled)
+        local sumVal = s.isAZ and sessionAZ or (sessionBySource[s.key] or 0)
+
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("Src_" .. s.key, imgui.ImVec2(cardW, 74), true)
+        imgui.PopStyleColor()
+
+        local sp = imgui.GetCursorScreenPos()
+        local dl = imgui.GetWindowDrawList()
+        drawIconBadge(dl, imgui.ImVec2(sp.x + 26, sp.y + 36), 16, getFaIcon(s.icon), s.color[1], s.color[2], s.color[3])
+
+        imgui.SetCursorPos(imgui.ImVec2(54, 12))
+        imgui.Text(u8(s.name))
+        imgui.SetCursorPos(imgui.ImVec2(54, 32))
+        imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", formatNumber(sumVal) .. (s.isAZ and " AZ" or "$"))
+        imgui.SetCursorPos(imgui.ImVec2(54, 50))
+        imgui.TextDisabled(u8(s.desc))
+
+        imgui.SetCursorPos(imgui.ImVec2(cardW - 82, 13))
+        if imgui.SmallButton((fa.GEAR or fa.SLIDERS or "...") .. "##cfg_" .. s.key) then
+            parserModalSource = s
+            showParserModal[0] = true
+        end
+        imgui.SetCursorPos(imgui.ImVec2(cardW - 50, 14))
+        if toggleSwitch("src_" .. s.key, cb) then
+            cfg.incomeSources[s.key] = cb[0]
+            saveConfig()
+        end
+        imgui.EndChild()
+
+        if idx % cols ~= 0 then
+            imgui.SameLine(0, 10)
+        end
+    end
+    imgui.EndChild()
+end
+
+local function renderChartsTab()
+    local dCnt, dDone, dPct = getPeriodStats("day")
+    local wCnt, wDone, wPct = getPeriodStats("week")
+    local mCnt, mDone, mPct = getPeriodStats("month")
+
+    local totalGoals = #cfg.goals
+    local totalDone = dDone + wDone + mDone
+    local totalPct = totalGoals > 0 and (totalDone / totalGoals) * 100 or 0
+
+    local topSourceName, topSourceSum = "Нет данных", 0
+    local sourceBreakdown = {}
+    for _, s in ipairs(INCOME_SOURCES_LIST) do
+        local val = sessionBySource[s.key] or 0
+        if val > 0 then
+            table.insert(sourceBreakdown, { name = s.name, val = val, color = s.color })
+            if val > topSourceSum then
+                topSourceSum = val
+                topSourceName = s.name
+            end
+        end
+    end
+    table.sort(sourceBreakdown, function(a, b) return a.val > b.val end)
+
+    local availW = imgui.GetContentRegionAvail().x
+    local kpiW = (availW - 24) / 4
+
+    local kpis = {
+        { title = "Доход за сессию", val = "+" .. formatNumber(sessionIncome) .. "$", icon = "COINS", color = {colAccent[0], colAccent[1], colAccent[2]} },
+        { title = "Выполнено целей", val = string.format("%d / %d (%.0f%%)", totalDone, totalGoals, totalPct), icon = "CHECK", color = {0.20, 0.82, 0.45} },
+        { title = "Дневной прогресс", val = string.format("%.0f%% (%d/%d)", dPct, dDone, dCnt), icon = "CALENDAR_DAY", color = {0.25, 0.65, 0.95} },
+        { title = "Топ-источник", val = topSourceSum > 0 and (topSourceName .. " (" .. formatNumber(topSourceSum) .. "$)") or "Пока пусто", icon = "TROPHY", color = {0.95, 0.68, 0.15} }
+    }
+
+    for i, k in ipairs(kpis) do
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("Kpi_" .. i, imgui.ImVec2(kpiW, 64), true)
+        imgui.PopStyleColor()
+        local sp = imgui.GetCursorScreenPos()
+        local dl = imgui.GetWindowDrawList()
+        drawIconBadge(dl, imgui.ImVec2(sp.x + 22, sp.y + 32), 14, getFaIcon(k.icon), k.color[1], k.color[2], k.color[3])
+        imgui.SetCursorPos(imgui.ImVec2(44, 12))
+        imgui.TextDisabled(u8(k.title))
+        imgui.SetCursorPos(imgui.ImVec2(44, 32))
+        imgui.TextColored(imgui.ImVec4(k.color[1], k.color[2], k.color[3], 1.0), u8(k.val))
+        imgui.EndChild()
+        if i < #kpis then imgui.SameLine(0, 8) end
+    end
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+
+    local halfW = (availW - 8) / 2
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("ChartsRingsCard", imgui.ImVec2(halfW, 175), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 10))
+    imgui.Text(u8"Выполнение по периодам")
+    local rp = imgui.GetCursorScreenPos()
+    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.18, rp.y + 62), 38, 7, dPct, "День", string.format("%d/%d", dDone, dCnt))
+    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.50, rp.y + 62), 38, 7, wPct, "Неделя", string.format("%d/%d", wDone, wCnt))
+    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.82, rp.y + 62), 38, 7, mPct, "Месяц", string.format("%d/%d", mDone, mCnt))
+    imgui.EndChild()
+
+    imgui.SameLine(0, 8)
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("ChartsSourcesCard", imgui.ImVec2(halfW, 175), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 10))
+    imgui.Text(u8"Структура дохода за сессию")
+    imgui.Separator()
+
+    if #sourceBreakdown == 0 then
+        imgui.SetCursorPos(imgui.ImVec2(14, 75))
+        imgui.TextDisabled(u8"Заработков за текущую сессию пока не зафиксировано")
+    else
+        local sdl = imgui.GetWindowDrawList()
+        local barW = halfW - 28
+        for idx = 1, math.min(4, #sourceBreakdown) do
+            local sb = sourceBreakdown[idx]
+            local share = sessionIncome > 0 and (sb.val / sessionIncome) * 100 or 0
+            local colU32 = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(sb.color[1], sb.color[2], sb.color[3], 0.92))
+            imgui.SetCursorPosX(14)
+            imgui.Text(u8(string.format("%s — %s$ (%.0f%%)", sb.name, formatNumber(sb.val), share)))
+            imgui.SetCursorPosX(14)
+            local bp = imgui.GetCursorScreenPos()
+            sdl:AddRectFilled(bp, imgui.ImVec2(bp.x + barW, bp.y + 7), 0x18FFFFFF, 3.5)
+            sdl:AddRectFilled(bp, imgui.ImVec2(bp.x + barW * (share / 100), bp.y + 7), colU32, 3.5)
+            imgui.Dummy(imgui.ImVec2(barW, 10))
+        end
+    end
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("ChartsBars", imgui.ImVec2(0, 145), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 10))
+    imgui.Text(u8"Детальный прогресс по всем целям (" .. totalGoals .. ")")
+    imgui.Separator()
+
+    local dl = imgui.GetWindowDrawList()
+    local barAvailW = availW - 28
+    if totalGoals == 0 then
+        imgui.SetCursorPos(imgui.ImVec2(14, 48))
+        imgui.TextDisabled(u8"Цели ещё не созданы")
+    else
+        for _, g in ipairs(cfg.goals) do
+            local pct = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
+            local unit = g.type == "auto" and "$" or (g.type == "az" and " AZ" or "")
+            local pTag = g.period == "day" and "День" or (g.period == "week" and "Неделя" or "Месяц")
+            local barCol = pct >= 100 and 0xFF2ED573 or getAccentU32(0.88)
+
+            imgui.SetCursorPosX(14)
+            imgui.Text(u8(string.format("[%s] %s", pTag, g.title)))
+            imgui.SameLine(availW - 210)
+            imgui.TextDisabled(string.format("%s / %s%s (%.1f%%)", formatNumber(g.current), formatNumber(g.target), unit, pct))
+
+            imgui.SetCursorPosX(14)
+            local sp = imgui.GetCursorScreenPos()
+            dl:AddRectFilled(sp, imgui.ImVec2(sp.x + barAvailW, sp.y + 10), 0x18FFFFFF, 5.0)
+            if pct > 0 then
+                dl:AddRectFilled(sp, imgui.ImVec2(sp.x + barAvailW * (pct / 100), sp.y + 10), barCol, 5.0)
+            end
+            imgui.Dummy(imgui.ImVec2(barAvailW, 14))
+        end
+    end
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("ChartsEvents", imgui.ImVec2(0, 120), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 8))
+    imgui.Text(u8"Лента последних событий сессии")
+    imgui.Separator()
+    if #sessionEvents == 0 then
+        imgui.SetCursorPosX(14)
+        imgui.TextDisabled(u8"Событий за сессию пока нет")
+    else
+        local edl = imgui.GetWindowDrawList()
+        for eIdx = 1, math.min(4, #sessionEvents) do
+            local ev = sessionEvents[eIdx]
+            imgui.SetCursorPosX(14)
+            local ep = imgui.GetCursorScreenPos()
+            edl:AddCircleFilled(imgui.ImVec2(ep.x + 5, ep.y + 8), 3.5, getAccentU32(1.0), 12)
+            edl:AddText(imgui.ImVec2(ep.x + 16, ep.y + 1), 0xFF888888, ev.time)
+            edl:AddText(imgui.ImVec2(ep.x + 82, ep.y + 1), 0xFFEEEEEE, u8(ev.source))
+            local sTxt = "+" .. formatNumber(ev.amount) .. (ev.isAZ and " AZ" or "$")
+            edl:AddText(imgui.ImVec2(ep.x + availW - 42 - imgui.CalcTextSize(sTxt).x, ep.y + 1), getAccentU32(1.0), sTxt)
+            imgui.Dummy(imgui.ImVec2(availW - 28, 18))
+        end
+    end
+    imgui.EndChild()
+end
+
+local function renderSettingsTab()
+    local subTabs = {
+        { icon = fa.DESKTOP or fa.DISPLAY or "", label = "Вид" },
+        { icon = fa.PAPER_PLANE or "",          label = "Telegram" },
+        { icon = fa.PAINTBRUSH or fa.SLIDERS or "", label = "Оверлей" }
+    }
+
+    for i, st in ipairs(subTabs) do
+        local isAct = (i == settingsSubTab)
+        if isAct then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.22))
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.11, 0.11, 0.12, 1.0))
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.70, 0.72, 0.74, 1.0))
+        end
+        if imgui.Button(st.icon .. u8("  " .. st.label), imgui.ImVec2(150, 30)) then
+            settingsSubTab = i
+        end
+        imgui.PopStyleColor(2)
+        if i < #subTabs then imgui.SameLine() end
+    end
+
+    imgui.Dummy(imgui.ImVec2(0, 6))
+    imgui.BeginChild("SettingsBody", imgui.ImVec2(0, 0), false)
+
+    if settingsSubTab == 1 then
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetSwatches", imgui.ImVec2(0, 96), true)
+        imgui.PopStyleColor()
+        local sp = imgui.GetCursorScreenPos()
+        local dl = imgui.GetWindowDrawList()
+        drawIconBadge(dl, imgui.ImVec2(sp.x + 28, sp.y + 30), 16, getFaIcon("STAR"), colAccent[0], colAccent[1], colAccent[2])
+        imgui.SetCursorPos(imgui.ImVec2(56, 12))
+        imgui.Text(u8"Цветовая схема")
+        imgui.SetCursorPos(imgui.ImVec2(56, 30))
+        imgui.TextDisabled(u8"Акцентный цвет главного меню")
+
+        imgui.SetCursorPos(imgui.ImVec2(56, 54))
+        for i, sw in ipairs(COLOR_SWATCHES) do
+            local p = imgui.GetCursorScreenPos()
+            local cU32 = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(sw.accent[1], sw.accent[2], sw.accent[3], 1.0))
+            dl:AddCircleFilled(imgui.ImVec2(p.x + 13, p.y + 13), 12, cU32, 24)
+            local isCur = math.abs(colAccent[0] - sw.accent[1]) < 0.02 and math.abs(colAccent[1] - sw.accent[2]) < 0.02
+            if isCur then
+                dl:AddCircle(imgui.ImVec2(p.x + 13, p.y + 13), 15, 0xFFFFFFFF, 24, 2.0)
+            end
+            if imgui.InvisibleButton("##swcol_" .. i, imgui.ImVec2(28, 28)) then
+                for k = 1, 4 do
+                    colAccent[k - 1] = sw.accent[k]
+                    cfg.ui.accent[k] = sw.accent[k]
+                end
+                saveConfig()
+            end
+            if i < #COLOR_SWATCHES then imgui.SameLine(0, 10) end
+        end
+        imgui.EndChild()
+
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetCustomColors", imgui.ImVec2(0, 130), true)
+        imgui.PopStyleColor()
+        imgui.SetCursorPos(imgui.ImVec2(14, 12))
+        if imgui.ColorEdit4(u8"Свой акцентный цвет", colAccent) then
+            for i = 1, 4 do cfg.ui.accent[i] = colAccent[i - 1] end
+            saveConfig()
+        end
+        imgui.SetCursorPosX(14)
+        if imgui.ColorEdit4(u8"Цвет фона", colBg) then
+            for i = 1, 4 do cfg.ui.bg[i] = colBg[i - 1] end
+            saveConfig()
+        end
+        imgui.SetCursorPosX(14)
+        if imgui.SliderFloat(u8"Прозрачность", sliderAlpha, 0.4, 1.0) then
+            cfg.ui.alpha = sliderAlpha[0]; saveConfig()
+        end
+        imgui.SetCursorPosX(14)
+        if imgui.SliderFloat(u8"Скругление", sliderRounding, 2.0, 14.0) then
+            cfg.ui.rounding = sliderRounding[0]; saveConfig()
+        end
+        imgui.EndChild()
+
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetAnimAndVC", imgui.ImVec2(0, 165), true)
+        imgui.PopStyleColor()
+
+        local smMenu = imgui.new.bool(cfg.ui.smoothMenu ~= false)
+        imgui.SetCursorPos(imgui.ImVec2(14, 12))
+        imgui.Text(u8"Плавное меню слева")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("sw_smMenu", smMenu) then cfg.ui.smoothMenu = smMenu[0]; saveConfig() end
+
+        local smOpen = imgui.new.bool(cfg.ui.smoothOpen ~= false)
+        imgui.SetCursorPos(imgui.ImVec2(14, 42))
+        imgui.Text(u8"Плавное открытие и закрытие /tck")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("sw_smOpen", smOpen) then cfg.ui.smoothOpen = smOpen[0]; saveConfig() end
+
+        imgui.SetCursorPosY(72)
+        imgui.Separator()
+
+        local vcBool = imgui.new.bool(cfg.ui.showInVC == true)
+        imgui.SetCursorPos(imgui.ImVec2(14, 84))
+        imgui.Text(u8"Калькулятор курса: показывать суммы в VC$")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("sw_vc", vcBool) then cfg.ui.showInVC = vcBool[0]; saveConfig() end
+
+        imgui.SetCursorPos(imgui.ImVec2(14, 118))
+        imgui.PushItemWidth(160)
+        if imgui.InputText(u8"Курс (SA$ за 1 VC$)", bufVcRate, 16) then
+            cfg.ui.vcRate = math.max(1, tonumber(ffi.string(bufVcRate)) or 100)
+            saveConfig()
+        end
+        imgui.PopItemWidth()
+        imgui.EndChild()
+
+    elseif settingsSubTab == 2 then
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetTg", imgui.ImVec2(0, 260), true)
+        imgui.PopStyleColor()
+        imgui.SetCursorPos(imgui.ImVec2(14, 14))
+        if imgui.InputText("Bot Token", bufTgToken, 128) then
+            cfg.telegram.token = ffi.string(bufTgToken); saveConfig()
+        end
+        imgui.SetCursorPosX(14)
+        if imgui.InputText("Chat ID", bufTgChatId, 64) then
+            cfg.telegram.chatId = ffi.string(bufTgChatId); saveConfig()
+        end
+        imgui.SetCursorPosX(14)
+        if imgui.Button(fa.PAPER_PLANE .. u8"  Отправить тестовое сообщение", imgui.ImVec2(240, 30)) then
+            sendTelegramAsync("<b>ArzGoalTracker</b>\nТестовое уведомление успешно доставлено!")
+        end
+        imgui.Separator()
+
+        local c1 = imgui.new.bool(cfg.telegram.notifyComplete)
+        imgui.SetCursorPosX(14)
+        imgui.Text(u8"Уведомлять при 100% выполнении цели")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("tg_c1", c1) then cfg.telegram.notifyComplete = c1[0]; saveConfig() end
+
+        local c2 = imgui.new.bool(cfg.telegram.notifyMilestones)
+        imgui.SetCursorPosX(14)
+        imgui.Text(u8"Уведомлять на контрольных точках (25/50/75%)")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("tg_c2", c2) then cfg.telegram.notifyMilestones = c2[0]; saveConfig() end
+
+        local c3 = imgui.new.bool(cfg.telegram.notifyBigIncome)
+        imgui.SetCursorPosX(14)
+        imgui.Text(u8"Уведомлять о крупном заработке")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("tg_c3", c3) then cfg.telegram.notifyBigIncome = c3[0]; saveConfig() end
+
+        imgui.SetCursorPosX(14)
+        if imgui.InputText(u8"Порог крупного заработка ($)", bufBigThreshold, 32) then
+            cfg.telegram.bigIncomeThreshold = tonumber(ffi.string(bufBigThreshold)) or 5000000
+            saveConfig()
+        end
+        imgui.EndChild()
+
+    elseif settingsSubTab == 3 then
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetOverlay", imgui.ImVec2(0, 74), true)
+        imgui.PopStyleColor()
+        local hudBool = imgui.new.bool(cfg.ui.hudEnabled)
+        imgui.SetCursorPos(imgui.ImVec2(14, 14))
+        imgui.Text(u8"Мини-виджет прогресса (HUD-оверлей)")
+        imgui.SetCursorPos(imgui.ImVec2(14, 36))
+        imgui.TextDisabled(u8"Отображает закреплённые цели и доход за сессию поверх игры")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        imgui.SetCursorPosY(24)
+        if toggleSwitch("hud_en", hudBool) then
+            cfg.ui.hudEnabled = hudBool[0]; saveConfig()
+        end
+        imgui.SetCursorPosY(70)
+        imgui.Separator()
+        local pdSw = imgui.new.bool(cfg.ui.showPdTimer ~= false)
+        imgui.SetCursorPos(imgui.ImVec2(14, 82))
+        imgui.Text(u8"Показывать таймер до PayDay (в оверлее и шапке)")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("hud_pd", pdSw) then
+            cfg.ui.showPdTimer = pdSw[0]; saveConfig()
+        end
+        imgui.EndChild()
+
+    end
+
+    imgui.EndChild()
+end
+
+imgui.OnInitialize(function()
+    imgui.GetIO().IniFilename = nil
+    local config = imgui.ImFontConfig()
+    config.MergeMode = true
+    config.PixelSnapH = true
+    local iconRanges = imgui.new.ImWchar[3](fa.min_range, fa.max_range, 0)
+    imgui.GetIO().Fonts:AddFontFromMemoryCompressedBase85TTF(fa.get_font_data_base85("solid"), 14, config, iconRanges)
+end)
+
+imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, function()
+    local nowClock = os.clock()
+    local dt = math.min(0.05, math.max(0.001, nowClock - lastFrameClock))
+    lastFrameClock = nowClock
+
+    if cfg.ui and cfg.ui.smoothOpen == false then
+        windowAnimAlpha = showWindow[0] and 1.0 or 0.0
+    else
+        local targetAlpha = showWindow[0] and 1.0 or 0.0
+        windowAnimAlpha = windowAnimAlpha + (targetAlpha - windowAnimAlpha) * math.min(1.0, dt * 14.0)
+        if not showWindow[0] and windowAnimAlpha < 0.01 then windowAnimAlpha = 0.0 end
+    end
+    imgui.PushStyleVarFloat(imgui.StyleVar.Alpha, windowAnimAlpha)
+    applyStyle()
+    imgui.SetNextWindowSize(imgui.ImVec2(920, 560), imgui.Cond.FirstUseEver)
+    local winFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoScrollbar
+    if imgui.Begin("ArzGoalTracker_Main", showWindow, winFlags) then
+        local tabs = {
+            { cat = "Цели:",      icon = fa.CALENDAR_DAY,  label = "Цели на день" },
+            { cat = nil,          icon = fa.CALENDAR_WEEK, label = "Цели на неделю" },
+            { cat = nil,          icon = fa.CALENDAR,      label = "Цели на месяц" },
+            { cat = "Аналитика:", icon = fa.COINS or fa.DOLLAR_SIGN or "", label = "Заработки" },
+            { cat = nil,          icon = fa.CHART_PIE,     label = "Графики" },
+            { cat = "Система:",   icon = fa.SLIDERS,       label = "Настройки" }
+        }
+
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.055, 0.055, 0.058, 1.0))
+        imgui.BeginChild("LeftSidebar", imgui.ImVec2(205, 0), true)
+        imgui.PopStyleColor()
+
+        local sbPos = imgui.GetCursorScreenPos()
+        local sbDl = imgui.GetWindowDrawList()
+        drawIconBadge(sbDl, imgui.ImVec2(sbPos.x + 28, sbPos.y + 26), 14, getFaIcon("BULLSEYE"), colAccent[0], colAccent[1], colAccent[2])
+        imgui.SetCursorPos(imgui.ImVec2(50, 17))
+        imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "Goal Tracker")
+        imgui.SetCursorPosY(48)
+
+        local sbDrawList = imgui.GetWindowDrawList()
+        local activeTargetY = nil
+        local tabPositions = {}
+        for i, t in ipairs(tabs) do
+            if t.cat then
+                imgui.Dummy(imgui.ImVec2(0, 6))
+                imgui.SetCursorPosX(14)
+                imgui.TextDisabled(u8(t.cat))
+                imgui.Dummy(imgui.ImVec2(0, 2))
+            end
+
+            local isActive = (i == currentTab)
+            imgui.SetCursorPosX(10)
+            local p = imgui.GetCursorScreenPos()
+            local btnW, btnH = 185, 34
+            tabPositions[i] = p
+            if isActive then activeTargetY = p.y end
+
+            if isActive then
+                imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+            else
+                imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.72, 0.74, 0.76, 1.0))
+            end
+
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(1, 1, 1, 0.05))
+            imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(1, 1, 1, 0.08))
+            if imgui.Button("  " .. t.icon .. u8("   " .. t.label), imgui.ImVec2(btnW, btnH)) then
+                currentTab = i
+            end
+            imgui.PopStyleColor(4)
+        end
+        if activeTargetY then
+            if not sidebarAnimY or (cfg.ui and cfg.ui.smoothMenu == false) then
+                sidebarAnimY = activeTargetY
+            else
+                sidebarAnimY = sidebarAnimY + (activeTargetY - sidebarAnimY) * math.min(1.0, dt * 16.0)
+            end
+            local ap = tabPositions[currentTab]
+            if ap then
+                sbDrawList:AddRectFilled(imgui.ImVec2(ap.x, sidebarAnimY), imgui.ImVec2(ap.x + 185, sidebarAnimY + 34), getAccentU32(0.16), 8.0)
+                sbDrawList:AddRect(imgui.ImVec2(ap.x, sidebarAnimY), imgui.ImVec2(ap.x + 185, sidebarAnimY + 34), getAccentU32(0.75), 8.0, 0, 1.2)
+            end
+        end
+
+        local tgOk = cfg.telegram and cfg.telegram.token ~= "" and cfg.telegram.chatId ~= ""
+        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 78))
+        sbDl:AddCircleFilled(imgui.ImVec2(sbPos.x + 19, sbPos.y + imgui.GetWindowHeight() - 71), 4.0, tgOk and 0xFF2ED573 or 0xFF666666, 12)
+        imgui.SetCursorPos(imgui.ImVec2(28, imgui.GetWindowHeight() - 78))
+        imgui.TextDisabled(u8(tgOk and "TG: Подключён" or "TG: Не настроен"))
+
+        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 58))
+        sbDl:AddCircleFilled(imgui.ImVec2(sbPos.x + 19, sbPos.y + imgui.GetWindowHeight() - 51), 4.0, cfg.ui.hudEnabled and getAccentU32(1.0) or 0xFF666666, 12)
+        imgui.SetCursorPos(imgui.ImVec2(28, imgui.GetWindowHeight() - 58))
+        imgui.TextDisabled(u8(cfg.ui.hudEnabled and "HUD: Включён" or "HUD: Выключен"))
+
+        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 36))
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.10, 0.10, 0.11, 1.0))
+        imgui.Button("v1.3.0 | /tck", imgui.ImVec2(110, 24))
+        imgui.PopStyleColor()
+        imgui.EndChild()
+
+        imgui.SameLine(0, 0)
+
+        imgui.BeginChild("RightPanel", imgui.ImVec2(0, 0), false)
+        imgui.BeginChild("RightHeader", imgui.ImVec2(0, 50), false)
+        local hp = imgui.GetCursorScreenPos()
+        local hdl = imgui.GetWindowDrawList()
+        drawIconBadge(hdl, imgui.ImVec2(hp.x + 28, hp.y + 25), 14, tabs[currentTab].icon, colAccent[0], colAccent[1], colAccent[2])
+        imgui.SetCursorPos(imgui.ImVec2(52, 16))
+        imgui.Text(u8(tabs[currentTab].label))
+        local sesBadge = "+" .. formatMoneyStr(sessionIncome)
+        local azBadge = "+" .. formatNumber(sessionAZ) .. " AZ"
+        local pdStr, pdRem = getPayDayTimer()
+        local startX = hp.x + imgui.GetWindowWidth() - 425
+        if cfg.ui.showPdTimer ~= false then
+            local pdBg = pdRem <= 120 and 0x28F59E0B or 0x223B82F6
+            local pdBd = pdRem <= 120 and 0x88F59E0B or 0x773B82F6
+            local pdTc = pdRem <= 120 and 0xFFFBBF24 or 0xFF60A5FA
+            local bwPd = drawPill(hdl, imgui.ImVec2(startX, hp.y + 15), u8("до PD: ") .. pdStr, pdBg, pdBd, pdTc)
+            startX = startX + bwPd + 8
+        else
+            startX = hp.x + imgui.GetWindowWidth() - 320
+        end
+        local bw1 = drawPill(hdl, imgui.ImVec2(startX, hp.y + 15), u8("Сессия: ") .. sesBadge, getAccentU32(0.16), getAccentU32(0.55), getAccentU32(1.0))
+        drawPill(hdl, imgui.ImVec2(startX + bw1 + 8, hp.y + 15), azBadge, 0x24F59E0B, 0x77F59E0B, 0xFFFBBF24)
+        imgui.SameLine(imgui.GetWindowWidth() - 102)
+        imgui.SetCursorPosY(13)
+        if imgui.SmallButton(cfg.ui.showInVC and "VC$" or "SA$") then
+            cfg.ui.showInVC = not cfg.ui.showInVC
+            saveConfig()
+        end
+        imgui.SameLine(imgui.GetWindowWidth() - 44)
+        imgui.SetCursorPosY(11)
+        if imgui.Button("X", imgui.ImVec2(28, 28)) then
+            showWindow[0] = false
+        end
+        imgui.EndChild()
+
+        imgui.SetCursorPos(imgui.ImVec2(14, 54))
+        imgui.BeginChild("RightContent", imgui.ImVec2(imgui.GetWindowWidth() - 28, imgui.GetWindowHeight() - 66), false)
+        if currentTab == 1 then renderGoalsTab("day")
+        elseif currentTab == 2 then renderGoalsTab("week")
+        elseif currentTab == 3 then renderGoalsTab("month")
+        elseif currentTab == 4 then renderIncomeSourcesTab()
+        elseif currentTab == 5 then renderChartsTab()
+        elseif currentTab == 6 then renderSettingsTab()
+        end
+        imgui.EndChild()
+        imgui.EndChild()
+        imgui.End()
+    end
+
+    if showAddModal[0] then
+        local modalW = 500
+        local modalH = bufType[0] == 0 and 640 or 365
+        imgui.SetNextWindowSize(imgui.ImVec2(modalW, modalH), imgui.Cond.Always)
+        local mFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse
+        imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 10.0)
+        imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.55))
+        if imgui.Begin("GoalEditorModal", showAddModal, mFlags) then
+            local mdl = imgui.GetWindowDrawList()
+            local mpos = imgui.GetWindowPos()
+
+            drawIconBadge(mdl, imgui.ImVec2(mpos.x + 26, mpos.y + 26), 13, editGoalId and getFaIcon("PEN") or getFaIcon("PLUS"), colAccent[0], colAccent[1], colAccent[2])
+            imgui.SetCursorPos(imgui.ImVec2(48, 17))
+            imgui.Text(u8(editGoalId and "Редактирование цели" or "Создание новой цели"))
+            imgui.SameLine(modalW - 40)
+            imgui.SetCursorPosY(12)
+            if imgui.Button("X##closeModal", imgui.ImVec2(28, 28)) then
+                showAddModal[0] = false
+            end
+
+            imgui.SetCursorPosY(50)
+            imgui.Separator()
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 58))
+            imgui.BeginChild("ModalBody", imgui.ImVec2(modalW - 28, modalH - 70), false)
+
+            imgui.TextDisabled(u8"Основная информация:")
+            imgui.PushItemWidth(-1)
+            imgui.InputTextWithHint("##gTitle", u8"Название цели (напр. Заработать 100кк)", bufTitle, 128)
+            imgui.InputTextWithHint("##gDesc", u8"Подробное описание (необязательно)", bufDesc, 256)
+            imgui.PopItemWidth()
+
+            local halfIn = (modalW - 36) / 2
+            imgui.PushItemWidth(halfIn)
+            if imgui.InputTextWithHint("##gTarget", u8"Целевое число (напр. 100.000.000)", bufTarget, 32) then
+                local num = parseMoney(ffi.string(bufTarget))
+                if num > 0 then
+                    imgui.StrCopy(bufTarget, formatNumber(num))
+                end
+            end
+            imgui.PopItemWidth()
+            imgui.SameLine(0, 8)
+            imgui.PushItemWidth(halfIn)
+            imgui.InputTextWithHint("##gDeadline", u8"Срок (напр. 20.12)", bufDeadline, 64)
+            imgui.PopItemWidth()
+
+            if bufType[0] == 0 then
+                local presets = {
+                    { label = "10кк",  val = "10.000.000" },
+                    { label = "50кк",  val = "50.000.000" },
+                    { label = "100кк", val = "100.000.000" },
+                    { label = "500кк", val = "500.000.000" },
+                    { label = "1ккк",  val = "1.000.000.000" }
+                }
+                for pi, pr in ipairs(presets) do
+                    if imgui.SmallButton(u8(pr.label) .. "##pr" .. pi) then
+                        imgui.StrCopy(bufTarget, pr.val)
+                    end
+                    if pi < #presets then imgui.SameLine() end
+                end
+            elseif bufType[0] == 1 then
+                local presets = {
+                    { label = "100 AZ",   val = "100" },
+                    { label = "500 AZ",   val = "500" },
+                    { label = "1.000 AZ", val = "1.000" },
+                    { label = "5.000 AZ", val = "5.000" },
+                    { label = "10.000 AZ",val = "10.000" }
+                }
+                for pi, pr in ipairs(presets) do
+                    if imgui.SmallButton(u8(pr.label) .. "##azpr" .. pi) then
+                        imgui.StrCopy(bufTarget, pr.val)
+                    end
+                    if pi < #presets then imgui.SameLine() end
+                end
+            end
+
+            imgui.Dummy(imgui.ImVec2(0, 4))
+            imgui.TextDisabled(u8"Период и тип цели:")
+            local periodNames = { "День", "Неделя", "Месяц" }
+            local pBtnW = (modalW - 44) / 3
+            for pi, pName in ipairs(periodNames) do
+                local isSel = (bufPeriod[0] == pi - 1)
+                if isSel then
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.25))
+                    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+                else
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.13, 0.15, 1.0))
+                    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.70, 0.72, 0.74, 1.0))
+                end
+                if imgui.Button(u8(pName) .. "##per" .. pi, imgui.ImVec2(pBtnW, 28)) then
+                    bufPeriod[0] = pi - 1
+                end
+                imgui.PopStyleColor(2)
+                if pi < 3 then imgui.SameLine(0, 8) end
+            end
+
+            local typeNames = { "Авто (Вирты)", "Авто (AZ-Coins)", "Ручная" }
+            local tBtnW = (modalW - 44) / 3
+            for ti, tName in ipairs(typeNames) do
+                local isSel = (bufType[0] == ti - 1)
+                if isSel then
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.25))
+                    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+                else
+                    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.13, 0.15, 1.0))
+                    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.70, 0.72, 0.74, 1.0))
+                end
+                if imgui.Button(u8(tName) .. "##tp" .. ti, imgui.ImVec2(tBtnW, 28)) then
+                    bufType[0] = ti - 1
+                end
+                imgui.PopStyleColor(2)
+                if ti < 3 then imgui.SameLine(0, 8) end
+            end
+
+            if bufType[0] == 0 then
+                imgui.Dummy(imgui.ImVec2(0, 4))
+                imgui.TextDisabled(u8"Источники дохода для этой цели:")
+                imgui.SameLine(modalW - 195)
+                if imgui.SmallButton(u8"Выбрать все") then
+                    for _, s in ipairs(INCOME_SOURCES_LIST) do bufAllowedSources[s.key] = true end
+                end
+                imgui.SameLine()
+                if imgui.SmallButton(u8"Снять все") then
+                    for _, s in ipairs(INCOME_SOURCES_LIST) do bufAllowedSources[s.key] = false end
+                end
+
+                imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.08, 0.08, 0.09, 1.0))
+                imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.19, 0.21, 1.0))
+                imgui.BeginChild("ModalSources", imgui.ImVec2(0, 198), true)
+                imgui.PopStyleColor(2)
+                local sBtnW = (modalW - 56) / 2
+                local sdl = imgui.GetWindowDrawList()
+                local visIdx = 0
+                for si, s in ipairs(INCOME_SOURCES_LIST) do
+                    if not s.isAZ then
+                    visIdx = visIdx + 1
+                    local isOn = bufAllowedSources[s.key] == true
+                    local sp = imgui.GetCursorScreenPos()
+                    local bgC = isOn and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(s.color[1], s.color[2], s.color[3], 0.16)) or 0xFF1A1A1D
+                    local bdC = isOn and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(s.color[1], s.color[2], s.color[3], 0.65)) or 0xFF28282C
+                    local dotC = isOn and imgui.ColorConvertFloat4ToU32(imgui.ImVec4(s.color[1], s.color[2], s.color[3], 1.0)) or 0xFF55555A
+                    local txtC = isOn and 0xFFF2F2F2 or 0xFF88888E
+
+                    sdl:AddRectFilled(sp, imgui.ImVec2(sp.x + sBtnW, sp.y + 27), bgC, 6.0)
+                    sdl:AddRect(sp, imgui.ImVec2(sp.x + sBtnW, sp.y + 27), bdC, 6.0, 0, 1.0)
+                    sdl:AddCircleFilled(imgui.ImVec2(sp.x + 14, sp.y + 13.5), 4.0, dotC, 12)
+                    sdl:AddText(imgui.ImVec2(sp.x + 25, sp.y + 6.5), txtC, u8(s.name))
+
+                    if imgui.InvisibleButton("##msrc_" .. s.key, imgui.ImVec2(sBtnW, 27)) then
+                        bufAllowedSources[s.key] = not isOn
+                    end
+                    if visIdx % 2 == 1 then
+                        imgui.SameLine(0, 6)
+                    end
+                    end
+                end
+                imgui.EndChild()
+
+                imgui.Dummy(imgui.ImVec2(0, 2))
+                imgui.TextDisabled(u8"Привязка к личному счёту (копилка с напоминалкой):")
+                local accW = (modalW - 68) / 6
+                for i = 1, 6 do
+                    local isAcc = bufAllowedAccounts[i] == true
+                    if isAcc then
+                        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.95, 0.72, 0.15, 0.28))
+                        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.98, 0.80, 0.25, 1.0))
+                    else
+                        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.13, 0.15, 1.0))
+                        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.60, 0.62, 0.65, 1.0))
+                    end
+                    if imgui.Button(u8("Счёт №" .. i) .. "##macc_" .. i, imgui.ImVec2(accW, 28)) then
+                        bufAllowedAccounts[i] = not isAcc
+                    end
+                    imgui.PopStyleColor(2)
+                    if i < 6 then imgui.SameLine(0, 8) end
+                end
+            end
+
+            imgui.Dummy(imgui.ImVec2(0, 8))
+            local actBtnW = (modalW - 36) / 2
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.30))
+            if imgui.Button(fa.CHECK .. u8"  Сохранить цель", imgui.ImVec2(actBtnW, 34)) then
+                local periods = {"day", "week", "month"}
+                local title = u8:decode(ffi.string(bufTitle))
+                local target = math.max(1, parseMoney(ffi.string(bufTarget)))
+                local allowedCopy = nil
+                local accCopy = nil
+                if bufType[0] == 0 then
+                    allowedCopy = {}
+                    for _, s in ipairs(INCOME_SOURCES_LIST) do
+                        allowedCopy[s.key] = bufAllowedSources[s.key] == true
+                    end
+                    accCopy = {}
+                    for i = 1, 6 do
+                        accCopy[tostring(i)] = bufAllowedAccounts[i] == true
+                    end
+                end
+                if editGoalId then
+                    for _, g in ipairs(cfg.goals) do
+                        if g.id == editGoalId then
+                            g.title = title; g.target = target
+                            g.description = u8:decode(ffi.string(bufDesc))
+                            g.deadline = u8:decode(ffi.string(bufDeadline))
+                            g.period = periods[bufPeriod[0] + 1]
+                            g.type = bufType[0] == 0 and "auto" or (bufType[0] == 1 and "az" or "manual")
+                            g.allowedSources = allowedCopy
+                            g.allowedAccounts = accCopy
+                        end
+                    end
+                else
+                    table.insert(cfg.goals, {
+                        id = cfg.nextId,
+                        title = title,
+                        description = u8:decode(ffi.string(bufDesc)),
+                        deadline = u8:decode(ffi.string(bufDeadline)),
+                        target = target,
+                        current = 0,
+                        pendingDeposit = 0,
+                        period = periods[bufPeriod[0] + 1],
+                        type = bufType[0] == 0 and "auto" or (bufType[0] == 1 and "az" or "manual"),
+                        allowedSources = allowedCopy,
+                        allowedAccounts = accCopy,
+                        milestones = {},
+                        history = {}
+                    })
+                    cfg.nextId = cfg.nextId + 1
+                end
+                saveConfig()
+                showAddModal[0] = false
+            end
+            imgui.PopStyleColor()
+            imgui.SameLine(0, 8)
+            if imgui.Button(u8"Отмена", imgui.ImVec2(actBtnW, 34)) then
+                showAddModal[0] = false
+            end
+            imgui.EndChild()
+            imgui.End()
+        end
+        imgui.PopStyleColor()
+        imgui.PopStyleVar()
+    end
+
+    if showParserModal[0] and parserModalSource then
+        local subs = SUB_PARSERS[parserModalSource.key] or {}
+        local pmW = 460
+        local pmH = 105 + math.max(1, #subs) * 50
+        imgui.SetNextWindowSize(imgui.ImVec2(pmW, pmH), imgui.Cond.Always)
+        local pmFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse
+        imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 10.0)
+        imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(parserModalSource.color[1], parserModalSource.color[2], parserModalSource.color[3], 0.60))
+        if imgui.Begin("ParserCfgModal", showParserModal, pmFlags) then
+            local pdl = imgui.GetWindowDrawList()
+            local ppos = imgui.GetWindowPos()
+            drawIconBadge(pdl, imgui.ImVec2(ppos.x + 26, ppos.y + 26), 13, getFaIcon(parserModalSource.icon), parserModalSource.color[1], parserModalSource.color[2], parserModalSource.color[3])
+            imgui.SetCursorPos(imgui.ImVec2(48, 17))
+            imgui.Text(u8("Настройка парсера: " .. parserModalSource.name))
+            imgui.SameLine(pmW - 40)
+            imgui.SetCursorPosY(12)
+            if imgui.Button("X##closePm", imgui.ImVec2(28, 28)) then
+                showParserModal[0] = false
+            end
+            imgui.SetCursorPosY(50)
+            imgui.Separator()
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 58))
+            imgui.BeginChild("PmBody", imgui.ImVec2(pmW - 28, pmH - 70), false)
+            for _, spItem in ipairs(subs) do
+                local spEnabled = isSubParserEnabled(spItem.key)
+                local spCb = imgui.new.bool(spEnabled)
+                imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+                imgui.BeginChild("PmItem_" .. spItem.key, imgui.ImVec2(0, 44), true)
+                imgui.PopStyleColor()
+                imgui.SetCursorPos(imgui.ImVec2(12, 6))
+                imgui.Text(u8(spItem.name))
+                imgui.SetCursorPos(imgui.ImVec2(12, 23))
+                imgui.TextDisabled("%s", u8(spItem.desc))
+                imgui.SetCursorPos(imgui.ImVec2(pmW - 82, 12))
+                if toggleSwitch("pm_sw_" .. spItem.key, spCb) then
+                    cfg.subParsers[spItem.key] = spCb[0]
+                    saveConfig()
+                end
+                imgui.EndChild()
+            end
+            imgui.EndChild()
+            imgui.End()
+        end
+        imgui.PopStyleColor()
+        imgui.PopStyleVar()
+    end
+
+    if showAmountModal[0] then
+        imgui.SetNextWindowSize(imgui.ImVec2(320, 145), imgui.Cond.Always)
+        if imgui.Begin(u8"Ручной ввод прогресса", showAmountModal, imgui.WindowFlags.NoResize) then
+            imgui.SetCursorPos(imgui.ImVec2(12, 34))
+            imgui.BeginChild("AmountBody", imgui.ImVec2(296, 100), false)
+            if imgui.InputText(u8"Сумма / число", bufAddAmount, 32) then
+                local num = parseMoney(ffi.string(bufAddAmount))
+                if num > 0 then imgui.StrCopy(bufAddAmount, formatNumber(num)) end
+            end
+            imgui.Dummy(imgui.ImVec2(0, 6))
+            if imgui.Button(u8"Прибавить (+)", imgui.ImVec2(115, 28)) then
+                local val = parseMoney(ffi.string(bufAddAmount))
+                for _, g in ipairs(cfg.goals) do
+                    if g.id == amountGoalId and val > 0 then
+                        local prev = g.target > 0 and (g.current / g.target) * 100 or 0
+                        g.current = g.current + val
+                        g.history = g.history or {}
+                        table.insert(g.history, 1, { time = os.date("%H:%M:%S %d.%m"), source = "Ручной ввод", amount = val })
+                        if #g.history > 50 then table.remove(g.history) end
+                        notifyGoalProgress(g, prev, g.target > 0 and (g.current / g.target) * 100 or 0)
+                        saveConfig()
+                        break
+                    end
+                end
+                showAmountModal[0] = false
+            end
+            imgui.SameLine()
+            if imgui.Button(u8"Задать (=)", imgui.ImVec2(95, 28)) then
+                local val = parseMoney(ffi.string(bufAddAmount))
+                for _, g in ipairs(cfg.goals) do
+                    if g.id == amountGoalId then
+                        local prev = g.target > 0 and (g.current / g.target) * 100 or 0
+                        g.current = val
+                        notifyGoalProgress(g, prev, g.target > 0 and (g.current / g.target) * 100 or 0)
+                        saveConfig()
+                        break
+                    end
+                end
+                showAmountModal[0] = false
+            end
+            imgui.SameLine()
+            if imgui.Button(u8"Х", imgui.ImVec2(36, 28)) then
+                showAmountModal[0] = false
+            end
+            imgui.EndChild()
+            imgui.End()
+        end
+    end
+    imgui.PopStyleVar()
+end)
+
+imgui.OnFrame(function() return cfg.ui and cfg.ui.hudEnabled and not isPauseMenuActive() end, function()
+    imgui.SetNextWindowPos(imgui.ImVec2(cfg.ui.hudX or 30, cfg.ui.hudY or 350), imgui.Cond.FirstUseEver)
+    imgui.SetNextWindowSize(imgui.ImVec2(320, 0), imgui.Cond.Always)
+    local flags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize
+    imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 8.0)
+    imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.065, 0.068, 0.075, 0.92))
+    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.40))
+    if imgui.Begin("ArzGoalHUD", nil, flags) then
+        local pos = imgui.GetWindowPos()
+        if pos.x ~= cfg.ui.hudX or pos.y ~= cfg.ui.hudY then
+            cfg.ui.hudX = pos.x; cfg.ui.hudY = pos.y
+        end
+
+        local dl = imgui.GetWindowDrawList()
+        local wp = imgui.GetWindowPos()
+        drawIconBadge(dl, imgui.ImVec2(wp.x + 22, wp.y + 20), 11, getFaIcon("COINS"), colAccent[0], colAccent[1], colAccent[2])
+
+        imgui.SetCursorPos(imgui.ImVec2(40, 12))
+        if cfg.ui.showPdTimer ~= false then
+            local pdStr, pdRem = getPayDayTimer()
+            local pdCol = pdRem <= 120 and imgui.ImVec4(0.98, 0.75, 0.15, 1.0) or imgui.ImVec4(0.40, 0.68, 0.98, 1.0)
+            imgui.TextColored(pdCol, "%s", "PD " .. pdStr)
+        else
+            imgui.Text(u8"Сессия:")
+        end
+        local hudSesTxt = "+" .. formatMoneyStr(sessionIncome) .. " | +" .. formatNumber(sessionAZ) .. " AZ"
+        imgui.SameLine(310 - imgui.CalcTextSize(hudSesTxt).x)
+        imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", hudSesTxt)
+
+        imgui.SetCursorPosY(38)
+        imgui.Separator()
+        imgui.Dummy(imgui.ImVec2(0, 2))
+
+        local shown = 0
+        for _, g in ipairs(cfg.goals) do
+            if g.inOverlay == true then
+                local pct = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
+                local unit = g.type == "auto" and "$" or (g.type == "az" and " AZ" or "")
+                local titleStr = g.title
+                if #titleStr > 24 then titleStr = titleStr:sub(1, 22) .. ".." end
+                local pctStr = string.format("%.0f%%", pct)
+                local pctCol = pct >= 100 and imgui.ImVec4(0.18, 0.84, 0.45, 1.0) or imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0)
+
+                imgui.SetCursorPosX(12)
+                imgui.Text(u8(titleStr))
+                imgui.SameLine(308 - imgui.CalcTextSize(pctStr).x)
+                imgui.TextColored(pctCol, "%s", pctStr)
+
+                imgui.SetCursorPosX(12)
+                local bp = imgui.GetCursorScreenPos()
+                local bw = 296
+                dl:AddRectFilled(bp, imgui.ImVec2(bp.x + bw, bp.y + 5), 0x1EFFFFFF, 2.5)
+                if pct > 0 then
+                    local barCol = pct >= 100 and 0xFF2ED573 or getAccentU32(0.95)
+                    dl:AddRectFilled(bp, imgui.ImVec2(bp.x + bw * (pct / 100), bp.y + 5), barCol, 2.5)
+                end
+                imgui.Dummy(imgui.ImVec2(bw, 6))
+
+                imgui.SetCursorPosX(12)
+                imgui.TextDisabled("%s", string.format("%s / %s%s", formatNumber(g.current), formatNumber(g.target), unit))
+                if (g.pendingDeposit or 0) > 0 then
+                    local accStr = getGoalAccountsStr(g) or "счёт"
+                    imgui.SetCursorPosX(12)
+                    imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", u8(string.format("Пополнить %s: %s$", accStr, formatNumber(g.pendingDeposit))))
+                end
+                imgui.Dummy(imgui.ImVec2(0, 4))
+                shown = shown + 1
+            end
+        end
+        if shown == 0 then
+            imgui.SetCursorPosX(12)
+            imgui.TextDisabled(u8"Закрепите цели кнопкой глаза в /tck")
+        end
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.End()
+    end
+    imgui.PopStyleColor(2)
+    imgui.PopStyleVar()
+end).HideCursor = true
+
+function main()
+    while not isSampAvailable() do wait(100) end
+    loadConfig()
+    loadPricesCache()
+    fetchRemotePrices()
+    checkAutoReset()
+    sampRegisterChatCommand("tck", function()
+        showWindow[0] = not showWindow[0]
+    end)
+    sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Скрипт загружен! Команда: {1AE591}/tck", -1)
+    wait(-1)
+end
+
+function onScriptTerminate(script, quitGame)
+    if script == thisScript() then
+        saveConfig()
+    end
+end
