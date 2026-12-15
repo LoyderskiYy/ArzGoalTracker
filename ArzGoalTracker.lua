@@ -1,7 +1,7 @@
 script_name("ArzGoalTracker")
 script_authors("FunPay - Alexsander997")
 script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
-script_version("1.5.0")
+script_version("1.3.2")
 
 require "lib.moonloader"
 require "lib.sampfuncs"
@@ -24,7 +24,7 @@ local u8 = encoding.UTF8
 
 local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
 local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
-local SCRIPT_VERSION = "1.3.0"
+local SCRIPT_VERSION = "1.3.2"
 local UPDATE_URL = "https://raw.githubusercontent.com/LoyderskiYy/ArzGoalTracker/refs/heads/main/version.json"
 
 local COLOR_SWATCHES = {
