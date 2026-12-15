@@ -1,7 +1,7 @@
 script_name("ArzGoalTracker")
 script_authors("FunPay - Alexsander997")
 script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
-script_version("1.3.2")
+script_version("1.3.3")
 
 require "lib.moonloader"
 require "lib.sampfuncs"
@@ -24,7 +24,7 @@ local u8 = encoding.UTF8
 
 local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
 local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
-local SCRIPT_VERSION = "1.3.2"
+local SCRIPT_VERSION = "1.3.3"
 local UPDATE_URL = "https://raw.githubusercontent.com/LoyderskiYy/ArzGoalTracker/refs/heads/main/version.json"
 
 local COLOR_SWATCHES = {
@@ -299,26 +299,37 @@ local function downloadUpdate(info)
     if not info or not info.url or info.url == "" then return end
     if not doesDirectoryExist(CONFIG_DIR) then createDirectory(CONFIG_DIR) end
     local tmpScript = CONFIG_DIR .. "ArzGoalTracker_upd.tmp"
+    local reqUrl = info.url .. (info.url:find("?", 1, true) and "&t=" or "?t=") .. os.time()
     updateStatusText = "Скачивание обновления v" .. tostring(info.version) .. "..."
-    downloadUrlToFile(info.url, tmpScript, function(id, status)
+    downloadUrlToFile(reqUrl, tmpScript, function(id, status)
         if status == dlstatus.STATUS_ENDDOWNLOADDATA then
-            local f = io.open(tmpScript, "r")
-            if f then
-                local content = f:read("*a")
-                f:close()
-                os.remove(tmpScript)
-                if content and #content > 1000 and not content:find("404: Not Found", 1, true) then
-                    local out = io.open(thisScript().path, "w")
-                    if out then
-                        out:write(content)
-                        out:close()
-                        sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Скрипт обновлён до версии {1AE591}v" .. tostring(info.version) .. "{FFFFFF}! Перезагрузка...", -1)
-                        thisScript():reload()
-                        return
-                    end
-                end
+            local f = io.open(tmpScript, "rb")
+            if not f then
+                updateStatusText = "Ошибка чтения временного файла"
+                return
             end
-            updateStatusText = "Ошибка скачивания файла"
+            local content = f:read("*a")
+            f:close()
+            os.remove(tmpScript)
+            if not content or #content < 1000 then
+                updateStatusText = "Ошибка: скачан пустой файл"
+                return
+            end
+            if #content < 200 and content:find("404: Not Found", 1, true) then
+                updateStatusText = "Ошибка: файл не найден на GitHub (404)"
+                return
+            end
+            local out, err = io.open(thisScript().path, "wb")
+            if out then
+                out:write(content)
+                out:close()
+                sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Скрипт обновлён до версии {1AE591}v" .. tostring(info.version) .. "{FFFFFF}! Перезагрузка...", -1)
+                thisScript():reload()
+            else
+                updateStatusText = "Ошибка записи скрипта: " .. tostring(err)
+            end
+        elseif status == dlstatus.STATUS_DOWNLOADFAILED then
+            updateStatusText = "Ошибка соединения при скачивании"
         end
     end)
 end
@@ -329,10 +340,11 @@ local function checkForUpdates(manual)
     updateChecking = true
     updateStatusText = "Проверка обновлений..."
     local tmpVer = CONFIG_DIR .. "arz_ver_tmp.json"
-    downloadUrlToFile(UPDATE_URL, tmpVer, function(id, status)
+    local reqUrl = UPDATE_URL .. (UPDATE_URL:find("?", 1, true) and "&t=" or "?t=") .. os.time()
+    downloadUrlToFile(reqUrl, tmpVer, function(id, status)
         if status == dlstatus.STATUS_ENDDOWNLOADDATA then
             updateChecking = false
-            local f = io.open(tmpVer, "r")
+            local f = io.open(tmpVer, "rb")
             if f then
                 local content = f:read("*a")
                 f:close()
@@ -343,7 +355,7 @@ local function checkForUpdates(manual)
                         updateAvailable = data
                         updateStatusText = "Доступна новая версия: v" .. tostring(data.version)
                         if cfg.autoUpdate ~= false and not manual then
-                            downloadUpdate(data)
+                            lua_thread.create(function() wait(100); downloadUpdate(data) end)
                         elseif manual then
                             sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Доступна версия {1AE591}v" .. tostring(data.version) .. "{FFFFFF}! Обновите в /tck -> Настройки.", -1)
                         end
@@ -1857,7 +1869,7 @@ local function renderSettingsTab()
             imgui.PopStyleColor()
             if updateAvailable.changelog and updateAvailable.changelog ~= "" then
                 imgui.SetCursorPos(imgui.ImVec2(14, 96))
-                imgui.TextDisabled("%s", u8("Изменения: " .. tostring(updateAvailable.changelog)))
+                imgui.TextDisabled("%s", u8("Изменения: ") .. tostring(updateAvailable.changelog))
             end
         end
         imgui.EndChild()
