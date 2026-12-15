@@ -198,6 +198,7 @@ local showWindow = imgui.new.bool(false)
 local showAddModal = imgui.new.bool(false)
 local showAmountModal = imgui.new.bool(false)
 local showParserModal = imgui.new.bool(false)
+local showUpdatePrompt = imgui.new.bool(false)
 local parserModalSource = nil
 local editGoalId = nil
 local amountGoalId = nil
@@ -409,8 +410,9 @@ local function checkForUpdates(manual)
                         updateAvailable = data
                         updateStatusText = "Доступна новая версия: v" .. tostring(data.version)
                         if cfg.autoUpdate ~= false and not manual then
-                            lua_thread.create(function() wait(100); downloadUpdate(data) end)
+                            showUpdatePrompt[0] = true
                         elseif manual then
+                            showUpdatePrompt[0] = true
                             sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Доступна версия {1AE591}v" .. tostring(data.version) .. "{FFFFFF}! Обновите в /tck -> Настройки.", -1)
                         end
                     else
@@ -3018,6 +3020,82 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
             imgui.End()
         end
     end
+    imgui.PopStyleVar()
+end)
+
+imgui.OnFrame(function() return showUpdatePrompt[0] and updateAvailable ~= nil end, function()
+    applyStyle()
+    local sw, sh = getScreenResolution()
+    local pw, ph = 480, 325
+    imgui.SetNextWindowPos(imgui.ImVec2(sw / 2, sh / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+    imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
+    local pFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoSavedSettings
+    imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 12.0)
+    imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.068, 0.072, 0.080, 0.98))
+    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.45))
+    if imgui.Begin("ArzUpdatePrompt", showUpdatePrompt, pFlags) then
+        local dl = imgui.GetWindowDrawList()
+        local wp = imgui.GetWindowPos()
+
+        drawIconBadge(dl, imgui.ImVec2(wp.x + 32, wp.y + 32), 16, getFaIcon("DOWNLOAD"), colAccent[0], colAccent[1], colAccent[2])
+        imgui.SetCursorPos(imgui.ImVec2(58, 15))
+        imgui.Text(u8"Доступно обновление")
+        imgui.SetCursorPos(imgui.ImVec2(58, 34))
+        imgui.TextDisabled("ArzGoalTracker | Arizona RP")
+
+        local verStr = "v" .. SCRIPT_VERSION .. "  ->  v" .. tostring(updateAvailable.version)
+        local vw = imgui.CalcTextSize(verStr).x + 18
+        drawPill(dl, imgui.ImVec2(wp.x + pw - vw - 16, wp.y + 21), verStr, getAccentU32(0.16), getAccentU32(0.55), getAccentU32(1.0))
+
+        imgui.SetCursorPosY(64)
+        imgui.Separator()
+
+        imgui.SetCursorPos(imgui.ImVec2(16, 76))
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.092, 0.096, 0.106, 1.0))
+        imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.19, 0.21, 1.0))
+        imgui.BeginChild("UpdInfoBox", imgui.ImVec2(pw - 32, 162), true)
+        imgui.PopStyleColor(2)
+
+        local infoRows = {
+            { icon = "SHIELD_HALVED", title = "Полная сохранность данных",  desc = "Все ваши цели, прогресс и статистика останутся на месте",   col = {0.18, 0.84, 0.45} },
+            { icon = "BOLT",          title = "Стабильность и оптимизация", desc = "Улучшена работа парсеров и плавность интерфейса",         col = {0.30, 0.72, 0.98} },
+            { icon = "ROTATE",        title = "Быстрая установка",          desc = "Обновление скачается и перезагрузится за пару секунд",      col = {0.95, 0.72, 0.15} }
+        }
+        local idl = imgui.GetWindowDrawList()
+        local ibp = imgui.GetWindowPos()
+        for idx, row in ipairs(infoRows) do
+            local ry = 12 + (idx - 1) * 48
+            drawIconBadge(idl, imgui.ImVec2(ibp.x + 28, ibp.y + ry + 18), 13, getFaIcon(row.icon), row.col[1], row.col[2], row.col[3])
+            imgui.SetCursorPos(imgui.ImVec2(52, ry + 2))
+            imgui.Text("%s", u8(row.title))
+            imgui.SetCursorPos(imgui.ImVec2(52, ry + 20))
+            imgui.TextDisabled("%s", u8(row.desc))
+        end
+        imgui.EndChild()
+
+        imgui.SetCursorPos(imgui.ImVec2(16, 248))
+        imgui.TextDisabled("%s", u8(updateStatusText))
+
+        local btnW = (pw - 42) / 2
+        imgui.SetCursorPos(imgui.ImVec2(16, 274))
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.28))
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+        if imgui.Button(getFaIcon("DOWNLOAD") .. u8"  Обновить сейчас", imgui.ImVec2(btnW, 34)) then
+            downloadUpdate(updateAvailable)
+        end
+        imgui.PopStyleColor(2)
+
+        imgui.SameLine(0, 10)
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.14, 0.16, 1.0))
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.75, 0.77, 0.80, 1.0))
+        if imgui.Button(u8"Продолжить на старом", imgui.ImVec2(btnW, 34)) then
+            showUpdatePrompt[0] = false
+        end
+        imgui.PopStyleColor(2)
+
+        imgui.End()
+    end
+    imgui.PopStyleColor(2)
     imgui.PopStyleVar()
 end)
 
