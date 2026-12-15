@@ -1,7 +1,7 @@
 script_name("ArzGoalTracker")
 script_authors("FunPay - Alexsander997")
 script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
-script_version("1.3.4")
+script_version("1.3.5")
 
 require "lib.moonloader"
 require "lib.sampfuncs"
@@ -12,6 +12,7 @@ local encoding = require "encoding"
 local effil = require "effil"
 local fa = require "fAwesome6"
 local ffi = require "ffi"
+local vkeys = require "vkeys"
 local dlstatus = require("moonloader").download_status
 
 local json_ok, json = pcall(require, "dkjson")
@@ -24,7 +25,7 @@ local u8 = encoding.UTF8
 
 local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
 local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
-local SCRIPT_VERSION = "1.3.4"
+local SCRIPT_VERSION = "1.3.5"
 local UPDATE_URL = "https://raw.githubusercontent.com/LoyderskiYy/ArzGoalTracker/refs/heads/main/version.json"
 
 local COLOR_SWATCHES = {
@@ -149,7 +150,11 @@ local DEFAULT_CONFIG = {
         smoothOpen = true,
         showInVC = false,
         vcRate = 100,
-        showPdTimer = true
+        showPdTimer = true,
+        autoViceTheme = true,
+        hotkeyEnabled = true,
+        hotkeyKey = 0x47,
+        hotkeyAlt = true
     },
     telegram = {
         token = "",
@@ -190,6 +195,15 @@ local expandedStatsDays = {}
 local expandedStatsSources = {}
 local statsAnimProgress = 0.0
 local chartsAnimProgress = 0.0
+local fontBig = nil
+local animCardH = {}
+local animGoalPct = {}
+local profilePopupOpen = false
+local avatarHoveredGlobal = false
+local mainWinPos = imgui.ImVec2(100, 100)
+local mainWinSize = imgui.ImVec2(920, 560)
+local waitingForHotkey = false
+local serverIconsCache = {}
 local currentTab = 1
 local settingsSubTab = 1
 local expandedGoals = {}
@@ -472,9 +486,18 @@ local function getPayDayTimer()
     return string.format("%02d:%02d", math.floor(rem / 60), rem % 60), rem
 end
 
+local function isViceCityServer()
+    local ok, name = pcall(sampGetCurrentServerName)
+    if ok and name and name:find("Vice City", 1, true) then
+        return true
+    end
+    return false
+end
+
 local function formatMoneyStr(n, forceUnit)
     n = tonumber(n) or 0
-    if not forceUnit and cfg.ui and cfg.ui.showInVC then
+    local useVC = (cfg.ui and cfg.ui.showInVC) or (cfg.ui and cfg.ui.autoViceTheme ~= false and isViceCityServer())
+    if not forceUnit and useVC then
         local rate = tonumber(cfg.ui.vcRate) or 100
         if rate <= 0 then rate = 100 end
         local vc = math.floor(n / rate)
@@ -1097,8 +1120,37 @@ function onReceivePacket(id, bs)
     end
 end
 
+
+local function lerpVal(cur, target, speed, dt)
+    return cur + (target - cur) * math.min(1.0, dt * speed)
+end
+
+
+local function getEffectiveAccent()
+    if cfg.ui and cfg.ui.autoViceTheme ~= false and isViceCityServer() then
+        return 0.88, 0.25, 0.78
+    end
+    return colAccent[0], colAccent[1], colAccent[2]
+end
+
+local function drawGlowRect(dl, p1, p2, rounding, r, g, b, intensity)
+    local a = intensity or 0.12
+    for layer = 1, 3 do
+        local off = layer * 2.0
+        local col = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(r, g, b, a / layer))
+        dl:AddRect(imgui.ImVec2(p1.x - off, p1.y - off), imgui.ImVec2(p2.x + off, p2.y + off), col, rounding + off, 0, 1.5)
+    end
+end
+
+local function getKeyNameSafe(vk)
+    local ok, name = pcall(vkeys.id_to_name, vk)
+    if ok and name then return name end
+    return "Key " .. tostring(vk)
+end
+
 local function getAccentU32(alpha)
-    return imgui.ColorConvertFloat4ToU32(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], alpha or 1.0))
+    local ar, ag, ab = getEffectiveAccent()
+    return imgui.ColorConvertFloat4ToU32(imgui.ImVec4(ar, ag, ab, alpha or 1.0))
 end
 
 local function drawPill(dl, pos, text, bgCol, borderCol, textCol)
@@ -1114,7 +1166,7 @@ local function drawPill(dl, pos, text, bgCol, borderCol, textCol)
 end
 
 local function drawGradientBar(dl, pos, w, h, pct, c1, c2)
-    dl:AddRectFilled(pos, imgui.ImVec2(pos.x + w, pos.y + h), 0x1AFFFFFF, h / 2)
+    dl:AddRectFilled(pos, imgui.ImVec2(pos.x + w, pos.y + h), 0x26FFFFFF, h / 2)
     if pct > 0 then
         local fillW = math.max(h, w * (math.min(100, pct) / 100))
         dl:AddRectFilledMultiColor(pos, imgui.ImVec2(pos.x + fillW, pos.y + h), c1, c2, c2, c1)
@@ -1352,15 +1404,20 @@ local function renderGoalsTab(period)
 
         local dl = imgui.GetWindowDrawList()
         local x0 = imgui.GetCursorScreenPos().x
-        local colX = { 14, 185, 330, 415, 550, 600 }
+        local cTitle = 14
+        local cDesc  = 175
+        local cTerm  = 285
+        local cProg  = 358
+        local cPct   = availW - 185
+        local cAct   = availW - 128
 
-        imgui.SetCursorPos(imgui.ImVec2(colX[1], 10))
-        imgui.TextDisabled(u8"Название")
-        imgui.SameLine(colX[2]); imgui.TextDisabled(u8"Описание")
-        imgui.SameLine(colX[3]); imgui.TextDisabled(u8"Срок")
-        imgui.SameLine(colX[4]); imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), u8"• Прогресс")
-        imgui.SameLine(colX[5]); imgui.TextColored(imgui.ImVec4(0.35, 0.72, 0.95, 1.0), u8"• %")
-        imgui.SameLine(colX[6]); imgui.TextDisabled(u8"Действия")
+        imgui.SetCursorPos(imgui.ImVec2(cTitle, 10))
+        imgui.TextDisabled("%s", u8"Цель")
+        imgui.SameLine(cDesc);  imgui.TextDisabled("%s", u8"Описание")
+        imgui.SameLine(cTerm);  imgui.TextDisabled("%s", u8"Срок")
+        imgui.SameLine(cProg);  imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", u8"• Прогресс")
+        imgui.SameLine(cPct);   imgui.TextColored(imgui.ImVec4(0.35, 0.72, 0.95, 1.0), "%s", u8"• %")
+        imgui.SameLine(cAct);   imgui.TextDisabled("%s", u8"Действия")
         imgui.Dummy(imgui.ImVec2(0, 4))
         imgui.Separator()
 
@@ -1370,41 +1427,52 @@ local function renderGoalsTab(period)
                 rowIdx = rowIdx + 1
                 local pct = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
                 local unit = g.type == "auto" and "$" or (g.type == "az" and " AZ" or "")
+                local titleTxt = g.title
+                if #titleTxt > 20 then titleTxt = titleTxt:sub(1, 18) .. ".." end
                 local descText = (g.description and g.description ~= "") and g.description or "-"
+                if #descText > 14 then descText = descText:sub(1, 12) .. ".." end
                 local dlText = (g.deadline and g.deadline ~= "") and g.deadline or (g.period == "day" and "День" or (g.period == "week" and "Неделя" or "Месяц"))
-                if #descText > 22 then descText = descText:sub(1, 20) .. ".." end
+                local rem = math.max(0, g.target - g.current)
 
                 local rowStart = imgui.GetCursorScreenPos()
-                if rowIdx % 2 == 0 then
-                    dl:AddRectFilled(imgui.ImVec2(x0 + 6, rowStart.y), imgui.ImVec2(x0 + availW - 6, rowStart.y + 46), 0x0AFFFFFF, 6.0)
+                local rowH = 52
+                local isRowHov = imgui.IsMouseHoveringRect(imgui.ImVec2(x0 + 4, rowStart.y), imgui.ImVec2(x0 + availW - 4, rowStart.y + rowH), false)
+                local rowBg = isRowHov and 0x14FFFFFF or ((rowIdx % 2 == 0) and 0x08FFFFFF or 0x02FFFFFF)
+                dl:AddRectFilled(imgui.ImVec2(x0 + 6, rowStart.y + 2), imgui.ImVec2(x0 + availW - 6, rowStart.y + rowH - 2), rowBg, 6.0)
+                if isRowHov then
+                    dl:AddRect(imgui.ImVec2(x0 + 6, rowStart.y + 2), imgui.ImVec2(x0 + availW - 6, rowStart.y + rowH - 2), getAccentU32(0.45), 6.0, 0, 1.0)
                 end
 
-                imgui.SetCursorPosX(colX[1])
-                imgui.SetCursorPosY(imgui.GetCursorPosY() + 6)
-                imgui.Text(u8(g.title))
+                local dotCol = g.type == "auto" and getAccentU32(1.0) or (g.type == "az" and 0xFFFBBF24 or 0xFF60A5FA)
+                dl:AddCircleFilled(imgui.ImVec2(x0 + cTitle + 4, rowStart.y + 17), 3.5, dotCol, 12)
 
-                imgui.SameLine(colX[2])
-                imgui.TextDisabled(u8(descText))
+                imgui.SetCursorPos(imgui.ImVec2(cTitle + 13, imgui.GetCursorPosY() + 8))
+                imgui.Text("%s", u8(titleTxt))
 
-                imgui.SameLine(colX[3])
+                imgui.SameLine(cDesc)
+                imgui.TextDisabled("%s", u8(descText))
+
+                imgui.SameLine(cTerm)
                 local pillPos = imgui.GetCursorScreenPos()
-                dl:AddRectFilled(imgui.ImVec2(pillPos.x - 4, pillPos.y - 2), imgui.ImVec2(pillPos.x + 68, pillPos.y + 18), 0x16FFFFFF, 6.0)
-                dl:AddRect(imgui.ImVec2(pillPos.x - 4, pillPos.y - 2), imgui.ImVec2(pillPos.x + 68, pillPos.y + 18), 0x28FFFFFF, 6.0)
-                imgui.Text(u8(dlText))
+                drawPill(dl, imgui.ImVec2(pillPos.x - 2, pillPos.y - 2), u8(dlText), 0x16FFFFFF, 0x28FFFFFF, 0xFFDDDDDD)
 
-                imgui.SameLine(colX[4])
+                imgui.SameLine(cProg)
                 local progPos = imgui.GetCursorScreenPos()
-                imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), string.format("%s / %s%s", formatNumber(g.current), formatNumber(g.target), unit))
-                dl:AddRectFilled(imgui.ImVec2(progPos.x, progPos.y + 18), imgui.ImVec2(progPos.x + 125, progPos.y + 21), 0x1AFFFFFF, 1.5)
-                if pct > 0 then
-                    local barCol = pct >= 100 and 0xFF2ED573 or getAccentU32(1.0)
-                    dl:AddRectFilled(imgui.ImVec2(progPos.x, progPos.y + 18), imgui.ImVec2(progPos.x + 125 * (pct / 100), progPos.y + 21), barCol, 1.5)
-                end
+                local progTxt = string.format("%s / %s%s", formatNumber(g.current), formatNumber(g.target), unit)
+                local progCol = pct >= 100 and imgui.ImVec4(0.18, 0.84, 0.45, 1.0) or imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0)
+                imgui.TextColored(progCol, "%s", progTxt)
+                local barW = math.max(80, cPct - cProg - 16)
+                drawGradientBar(dl, imgui.ImVec2(progPos.x, progPos.y + 19), barW, 6, pct, pct >= 100 and 0xFF10B981 or getAccentU32(0.95), pct >= 100 and 0xFF34D399 or 0xFF38BDF8)
 
-                imgui.SameLine(colX[5])
-                imgui.Text(string.format("%.0f%%", pct))
+                imgui.SameLine(cPct)
+                local pctPos = imgui.GetCursorScreenPos()
+                local pctStr = string.format("%.1f%%", pct)
+                local pBg = pct >= 100 and 0x242ED573 or 0x1E3B82F6
+                local pBd = pct >= 100 and 0x772ED573 or 0x663B82F6
+                local pTc = pct >= 100 and 0xFF2ED573 or 0xFF60A5FA
+                drawPill(dl, imgui.ImVec2(pctPos.x - 4, pctPos.y - 2), pctStr, pBg, pBd, pTc)
 
-                imgui.SameLine(colX[6])
+                imgui.SameLine(cAct)
                 imgui.PushIDInt(g.id)
                 local inHud = g.inOverlay == true
                 if inHud then imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.45)) end
@@ -1413,9 +1481,9 @@ local function renderGoalsTab(period)
                     saveConfig()
                 end
                 if inHud then imgui.PopStyleColor() end
-                imgui.SameLine()
+                imgui.SameLine(0, 4)
                 if imgui.SmallButton(u8"Ввод") then openAmountModal(g) end
-                imgui.SameLine()
+                imgui.SameLine(0, 4)
                 if g.type == "manual" then
                     if imgui.SmallButton("+") then
                         local prev = pct
@@ -1423,15 +1491,10 @@ local function renderGoalsTab(period)
                         notifyGoalProgress(g, prev, (g.current / g.target) * 100)
                         saveConfig()
                     end
-                    imgui.SameLine()
-                    if imgui.SmallButton("-") and g.current > 0 then
-                        g.current = g.current - 1
-                        saveConfig()
-                    end
-                    imgui.SameLine()
+                    imgui.SameLine(0, 4)
                 end
                 if imgui.SmallButton(fa.PEN) then openGoalModal(g) end
-                imgui.SameLine()
+                imgui.SameLine(0, 4)
                 if imgui.SmallButton(fa.TRASH) then
                     table.remove(cfg.goals, idx)
                     saveConfig()
@@ -1440,9 +1503,23 @@ local function renderGoalsTab(period)
                 end
                 imgui.PopID()
 
-                imgui.SetCursorPosX(colX[1])
-                imgui.TextDisabled(u8(getGoalSourcesLabel(g)))
-                imgui.Separator()
+                imgui.SetCursorPosX(cTitle + 13)
+                imgui.TextDisabled("%s", u8(getGoalSourcesLabel(g) .. "  •  Осталось: " .. formatNumber(rem) .. unit))
+                imgui.Dummy(imgui.ImVec2(0, 8))
+
+                if isRowHov and not imgui.IsAnyItemHovered() then
+                    imgui.BeginTooltip()
+                    imgui.Dummy(imgui.ImVec2(0, 4))
+                    imgui.Indent(10)
+                    imgui.Text("%s", u8(g.title .. "   "))
+                    if g.description and g.description ~= "" then
+                        imgui.TextDisabled("%s", u8("Описание: " .. g.description .. "   "))
+                    end
+                    imgui.TextColored(progCol, "%s", u8("Осталось: " .. formatNumber(rem) .. unit .. "   "))
+                    imgui.Unindent(10)
+                    imgui.Dummy(imgui.ImVec2(0, 4))
+                    imgui.EndTooltip()
+                end
             end
         end
         imgui.EndChild()
@@ -1458,17 +1535,34 @@ local function renderGoalsTab(period)
                 local pendH = pend > 0 and 18 or 0
                 local rowsShown = math.min(6, math.max(1, histCount))
                 local metaH = ((g.description and g.description ~= "") or (g.deadline and g.deadline ~= "")) and 26 or 0
-                local cardH = isExp and (104 + pendH + metaH + rowsShown * 24) or (88 + pendH)
+                local targetH = isExp and (104 + pendH + metaH + rowsShown * 24) or (88 + pendH)
+                if not animCardH[g.id] then animCardH[g.id] = targetH end
+                animCardH[g.id] = lerpVal(animCardH[g.id], targetH, 14.0, 0.016)
+                local cardH = math.floor(animCardH[g.id] + 0.5)
+                if not animGoalPct[g.id] then animGoalPct[g.id] = pct end
+                animGoalPct[g.id] = lerpVal(animGoalPct[g.id], pct, 10.0, 0.016)
+                local dispPct = animGoalPct[g.id]
 
                 imgui.PushIDInt(g.id)
-                imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+                local cardCursor = imgui.GetCursorScreenPos()
+                local cardAvailW = imgui.GetContentRegionAvail().x
+                local isCardHov = imgui.IsMouseHoveringRect(cardCursor, imgui.ImVec2(cardCursor.x + cardAvailW, cardCursor.y + cardH), false)
+                local ar, ag, ab = getEffectiveAccent()
+                imgui.PushStyleColor(imgui.Col.ChildBg, isCardHov and imgui.ImVec4(0.115, 0.118, 0.128, 1.0) or imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
                 if pct >= 100 then
-                    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.84, 0.45, 0.65))
+                    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.84, 0.45, isCardHov and 0.90 or 0.65))
+                elseif isCardHov then
+                    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(ar, ag, ab, 0.65))
                 else
                     imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(0.18, 0.19, 0.21, 1.0))
                 end
                 imgui.BeginChild("Card_" .. g.id, imgui.ImVec2(0, cardH), true)
                 imgui.PopStyleColor(2)
+                if pct >= 100 then
+                    local cdl = imgui.GetWindowDrawList()
+                    local cwp = imgui.GetWindowPos()
+                    drawGlowRect(cdl, cwp, imgui.ImVec2(cwp.x + imgui.GetWindowWidth(), cwp.y + cardH), 8.0, 0.18, 0.84, 0.45, 0.14)
+                end
 
                 local sp = imgui.GetCursorScreenPos()
                 local dl = imgui.GetWindowDrawList()
@@ -1549,7 +1643,7 @@ local function renderGoalsTab(period)
                 local bw = cardW - 70
                 local cStart = pct >= 100 and 0xFF10B981 or getAccentU32(0.95)
                 local cEnd   = pct >= 100 and 0xFF34D399 or 0xFF38BDF8
-                drawGradientBar(dl, bp, bw, 8, pct, cStart, cEnd)
+                drawGradientBar(dl, bp, bw, 8, dispPct, cStart, cEnd)
                 if pend > 0 then
                     local accStr = getGoalAccountsStr(g) or "счёт"
                     imgui.SetCursorPos(imgui.ImVec2(54, 68))
@@ -1560,7 +1654,7 @@ local function renderGoalsTab(period)
                     imgui.SetCursorPosY(74 + pendH)
                     imgui.Separator()
                     if metaH > 0 then
-                        imgui.SetCursorPosX(54)
+                        imgui.SetCursorPos(imgui.ImVec2(54, 78 + pendH))
                         if g.deadline and g.deadline ~= "" then
                             local dp = imgui.GetCursorScreenPos()
                             local dlTxt = u8("Срок: " .. g.deadline)
@@ -1568,12 +1662,16 @@ local function renderGoalsTab(period)
                             dl:AddRectFilled(imgui.ImVec2(dp.x, dp.y), imgui.ImVec2(dp.x + dw, dp.y + 19), 0x18FFFFFF, 5.0)
                             dl:AddRect(imgui.ImVec2(dp.x, dp.y), imgui.ImVec2(dp.x + dw, dp.y + 19), 0x28FFFFFF, 5.0)
                             dl:AddText(imgui.ImVec2(dp.x + 7, dp.y + 2), 0xFFCCCCCC, dlTxt)
-                            imgui.Dummy(imgui.ImVec2(dw + 8, 20))
-                            imgui.SameLine()
-                        end
-                        if g.description and g.description ~= "" then
+                            if g.description and g.description ~= "" then
+                                imgui.SetCursorPos(imgui.ImVec2(54 + dw + 10, 80 + pendH))
+                                imgui.TextDisabled("%s", u8(g.description))
+                            end
+                        elseif g.description and g.description ~= "" then
                             imgui.TextDisabled("%s", u8(g.description))
                         end
+                        imgui.SetCursorPosY(78 + pendH + metaH)
+                    else
+                        imgui.SetCursorPosY(78 + pendH)
                     end
                     if histCount == 0 then
                         imgui.SetCursorPosX(54)
@@ -1722,7 +1820,9 @@ local function renderChartsTab()
         imgui.SetCursorPos(imgui.ImVec2(44, 12))
         imgui.TextDisabled("%s", u8(k.title))
         imgui.SetCursorPos(imgui.ImVec2(44, 32))
+        if fontBig and #k.val <= 14 then imgui.PushFont(fontBig) end
         imgui.TextColored(imgui.ImVec4(k.color[1], k.color[2], k.color[3], 1.0), "%s", u8(k.val))
+        if fontBig and #k.val <= 14 then imgui.PopFont() end
         imgui.EndChild()
         if i < #kpis then imgui.SameLine(0, 8) end
     end
@@ -2089,7 +2189,9 @@ local function renderStatisticsTab()
         imgui.SetCursorPos(imgui.ImVec2(44, 10))
         imgui.TextDisabled("%s", u8(k.title))
         imgui.SetCursorPos(imgui.ImVec2(44, 30))
+        if fontBig and #k.val <= 14 then imgui.PushFont(fontBig) end
         imgui.TextColored(imgui.ImVec4(k.color[1], k.color[2], k.color[3], 1.0), "%s", u8(k.val))
+        if fontBig and #k.val <= 14 then imgui.PopFont() end
         imgui.EndChild()
         if i < #stKpis then imgui.SameLine(0, 8) end
     end
@@ -2164,11 +2266,17 @@ local function renderStatisticsTab()
         imgui.InvisibleButton("##d7_" .. idx, imgui.ImVec2(barW, maxBarH + 22))
         if imgui.IsItemHovered() then
             imgui.BeginTooltip()
-            imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", u8(dItem.shortDate .. " (" .. dItem.label .. ")"))
-            if not onlyAZ then imgui.Text("%s", u8("Вирты: +" .. formatMoneyStr(dItem.val))) end
-            if dItem.az > 0 or onlyAZ then
-                imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", u8("AZ: +" .. formatNumber(dItem.az) .. " AZ"))
+            imgui.Dummy(imgui.ImVec2(0, 4))
+            imgui.Indent(10)
+            imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", u8(dItem.shortDate .. " (" .. dItem.label .. ")   "))
+            if not onlyAZ then
+                imgui.Text("%s", u8("Вирты: +" .. formatMoneyStr(dItem.val) .. "   "))
             end
+            if dItem.az > 0 or onlyAZ then
+                imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", u8("AZ: +" .. formatNumber(dItem.az) .. " AZ   "))
+            end
+            imgui.Unindent(10)
+            imgui.Dummy(imgui.ImVec2(0, 4))
             imgui.EndTooltip()
         end
     end
@@ -2293,6 +2401,143 @@ local function renderStatisticsTab()
     imgui.EndChild()
 end
 
+local function renderAboutTab()
+    local availW = imgui.GetContentRegionAvail().x
+    local ar, ag, ab = getEffectiveAccent()
+
+    imgui.BeginChild("AboutScroll", imgui.ImVec2(0, 0), false)
+
+    -- 1. Hero-карточка с мягкими концентрическими кольцами
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.085, 0.105, 0.095, 1.0))
+    imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(ar, ag, ab, 0.40))
+    imgui.BeginChild("AboutHero", imgui.ImVec2(0, 108), true)
+    imgui.PopStyleColor(2)
+    local hdl = imgui.GetWindowDrawList()
+    local hp = imgui.GetWindowPos()
+    local hc = imgui.ImVec2(hp.x + 52, hp.y + 54)
+    hdl:AddCircle(hc, 44, getAccentU32(0.08), 40, 1.0)
+    hdl:AddCircle(hc, 34, getAccentU32(0.14), 36, 1.0)
+    drawIconBadge(hdl, hc, 22, getFaIcon("BULLSEYE"), ar, ag, ab)
+
+    imgui.SetCursorPos(imgui.ImVec2(106, 18))
+    if fontBig then imgui.PushFont(fontBig) end
+    imgui.Text("ArzGoalTracker")
+    if fontBig then imgui.PopFont() end
+
+    imgui.SetCursorPos(imgui.ImVec2(106, 44))
+    imgui.TextDisabled(u8"Умный трекер целей, финансов и аналитики • Arizona RP")
+
+    local p1W = drawPill(hdl, imgui.ImVec2(hp.x + 106, hp.y + 68), "v" .. SCRIPT_VERSION, getAccentU32(0.16), getAccentU32(0.65), getAccentU32(1.0))
+    local hkStr = (cfg.ui and cfg.ui.hotkeyEnabled == false) and u8"Выкл" or ((cfg.ui.hotkeyAlt ~= false and "Alt+" or "") .. getKeyNameSafe(cfg.ui.hotkeyKey or 0x47))
+    drawPill(hdl, imgui.ImVec2(hp.x + 106 + p1W + 8, hp.y + 68), u8("Команда: /tck  |  Бинд: ") .. hkStr, 0x14FFFFFF, 0x26FFFFFF, 0xFFCCCCCC)
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 6))
+
+    -- 2. Компактная карточка разработчика с пилюлей сервера
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.098, 0.106, 1.0))
+    imgui.BeginChild("AboutDev", imgui.ImVec2(0, 68), true)
+    imgui.PopStyleColor()
+    local ddl = imgui.GetWindowDrawList()
+    local dp = imgui.GetWindowPos()
+    drawIconBadge(ddl, imgui.ImVec2(dp.x + 32, dp.y + 34), 17, getFaIcon("USER"), ar, ag, ab)
+
+    imgui.SetCursorPos(imgui.ImVec2(60, 14))
+    imgui.Text("Alexsander_Bogatov")
+
+    local srvTex = serverIconsCache["Show-Low"]
+    if srvTex == nil then
+        local baseDir = getWorkingDirectory() .. "\\ResHelper\\files\\server_icons\\"
+        local candidates = { baseDir .. "Show-Low.png", baseDir .. "Show Low.png" }
+        srvTex = false
+        for _, cp in ipairs(candidates) do
+            if doesFileExist(cp) then
+                local okT, tex = pcall(imgui.CreateTextureFromFile, cp)
+                if okT and tex then srvTex = tex; break end
+            end
+        end
+        serverIconsCache["Show-Low"] = srvTex
+    end
+    local sx, sy = dp.x + 205, dp.y + 11
+    ddl:AddRectFilled(imgui.ImVec2(sx, sy), imgui.ImVec2(sx + 92, sy + 22), 0x18FFFFFF, 8.0)
+    ddl:AddRect(imgui.ImVec2(sx, sy), imgui.ImVec2(sx + 92, sy + 22), 0x28FFFFFF, 8.0)
+    if srvTex then
+        ddl:AddImage(srvTex, imgui.ImVec2(sx + 6, sy + 3), imgui.ImVec2(sx + 22, sy + 19))
+        ddl:AddText(imgui.ImVec2(sx + 27, sy + 4), 0xFFEEEEEE, "Show-Low")
+    else
+        ddl:AddText(imgui.ImVec2(sx + 10, sy + 4), 0xFFEEEEEE, "Show-Low")
+    end
+
+    imgui.SetCursorPos(imgui.ImVec2(60, 37))
+    imgui.TextDisabled(u8"Разработчик скрипта")
+
+    imgui.SetCursorPos(imgui.ImVec2(availW - 268, 20))
+    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.16, 0.20, 1.0))
+    if imgui.Button(getFaIcon("CODE") .. u8"  GitHub", imgui.ImVec2(105, 28)) then
+        setClipboardText("https://github.com/LoyderskiYy/ArzGoalTracker")
+        sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Ссылка на GitHub скопирована в буфер обмена.", -1)
+    end
+    imgui.PopStyleColor()
+    imgui.SameLine(0, 8)
+    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(ar, ag, ab, 0.22))
+    if imgui.Button(getFaIcon("ROTATE") .. u8"  Обновления", imgui.ImVec2(138, 28)) then
+        checkForUpdates(true)
+    end
+    imgui.PopStyleColor()
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 8))
+
+    -- 3. Заголовок с вертикальной акцентной полоской
+    local sp = imgui.GetCursorScreenPos()
+    local sl = imgui.GetWindowDrawList()
+    sl:AddRectFilled(imgui.ImVec2(sp.x, sp.y + 2), imgui.ImVec2(sp.x + 3, sp.y + 16), getAccentU32(1.0), 1.5)
+    imgui.SetCursorPosX(imgui.GetCursorPosX() + 10)
+    imgui.Text(u8"Возможности скрипта")
+    imgui.Dummy(imgui.ImVec2(0, 4))
+
+    -- 4. Сетка 4x2 (8 компактных кликабельных плиток)
+    local tiles = {
+        { icon = "BULLSEYE",         col = {ar, ag, ab},       title = "Цели",          sub = "День / Неделя / Месяц", tab = 1 },
+        { icon = "COINS",            col = {0.95, 0.72, 0.15}, title = "AZ-Coins",      sub = "Учёт донат-валюты",     tab = 4 },
+        { icon = "BUILDING_COLUMNS", col = {0.58, 0.40, 0.95}, title = "Личные счета",  sub = "Копилка счетов 1-6",    tab = 1 },
+        { icon = "WALLET",           col = {0.20, 0.80, 0.35}, title = "12 парсеров",   sub = "Работы, лавка, скуп",   tab = 4 },
+        { icon = "DICE",             col = {0.95, 0.35, 0.65}, title = "Рулетки",       sub = "Дроп талонов AZ",       tab = 4 },
+        { icon = "CHART_PIE",        col = {0.30, 0.72, 0.98}, title = "Графики",       sub = "Donut и прогресс",      tab = 5 },
+        { icon = "CHART_BAR",        col = {0.25, 0.85, 0.70}, title = "Статистика",    sub = "Фильтры и логи",        tab = 6 },
+        { icon = "PAPER_PLANE",      col = {0.95, 0.55, 0.18}, title = "TG и Оверлей",  sub = "Алерты и таймер PD",    tab = 7 }
+    }
+
+    local tileW = (availW - 24) / 4
+    for idx, t in ipairs(tiles) do
+        local tp = imgui.GetCursorScreenPos()
+        local isHov = imgui.IsMouseHoveringRect(tp, imgui.ImVec2(tp.x + tileW, tp.y + 62), false)
+        imgui.PushStyleColor(imgui.Col.ChildBg, isHov and imgui.ImVec4(0.12, 0.125, 0.138, 1.0) or imgui.ImVec4(0.095, 0.098, 0.106, 1.0))
+        imgui.PushStyleColor(imgui.Col.Border, isHov and imgui.ImVec4(t.col[1], t.col[2], t.col[3], 0.60) or imgui.ImVec4(0.18, 0.19, 0.21, 1.0))
+        imgui.BeginChild("AbTile_" .. idx, imgui.ImVec2(tileW, 62), true)
+        imgui.PopStyleColor(2)
+
+        local tdl = imgui.GetWindowDrawList()
+        local tpos = imgui.GetWindowPos()
+        drawIconBadge(tdl, imgui.ImVec2(tpos.x + 24, tpos.y + 31), 14, getFaIcon(t.icon), t.col[1], t.col[2], t.col[3])
+        imgui.SetCursorPos(imgui.ImVec2(46, 13))
+        imgui.Text("%s", u8(t.title))
+        imgui.SetCursorPos(imgui.ImVec2(46, 33))
+        imgui.TextDisabled("%s", u8(t.sub))
+
+        imgui.SetCursorPos(imgui.ImVec2(0, 0))
+        if imgui.InvisibleButton("##abtile_btn_" .. idx, imgui.ImVec2(tileW, 62)) then
+            if t.tab == 5 then chartsAnimProgress = 0.0 end
+            if t.tab == 6 then statsAnimProgress = 0.0 end
+            currentTab = t.tab
+        end
+        imgui.EndChild()
+        if idx % 4 ~= 0 then imgui.SameLine(0, 8) end
+    end
+
+    imgui.EndChild()
+end
+
 local function renderSettingsTab()
     local subTabs = {
         { icon = fa.DESKTOP or fa.DISPLAY or "", label = "Вид" },
@@ -2412,6 +2657,38 @@ local function renderSettingsTab()
 
         imgui.Dummy(imgui.ImVec2(0, 4))
         imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("SetVcAndHotkey", imgui.ImVec2(0, 108), true)
+        imgui.PopStyleColor()
+
+        local vcThemeSw = imgui.new.bool(cfg.ui.autoViceTheme ~= false)
+        imgui.SetCursorPos(imgui.ImVec2(14, 12))
+        imgui.Text(u8"Авто-тема Vice City (неоновый стиль и VC$)")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("sw_vctheme", vcThemeSw) then cfg.ui.autoViceTheme = vcThemeSw[0]; saveConfig() end
+
+        imgui.SetCursorPosY(42)
+        imgui.Separator()
+
+        local hkSw = imgui.new.bool(cfg.ui.hotkeyEnabled ~= false)
+        imgui.SetCursorPos(imgui.ImVec2(14, 54))
+        imgui.Text(u8"Горячая клавиша открытия /tck")
+        imgui.SameLine(imgui.GetWindowWidth() - 56)
+        if toggleSwitch("sw_hk", hkSw) then cfg.ui.hotkeyEnabled = hkSw[0]; saveConfig() end
+
+        imgui.SetCursorPos(imgui.ImVec2(14, 78))
+        local hkLabel = waitingForHotkey and "Нажмите любую клавишу..." or ((cfg.ui.hotkeyAlt ~= false and "Alt + " or "") .. getKeyNameSafe(cfg.ui.hotkeyKey or 0x47))
+        if imgui.SmallButton(u8(hkLabel) .. "##bindHk") then
+            waitingForHotkey = true
+        end
+        imgui.SameLine()
+        local altCb = imgui.new.bool(cfg.ui.hotkeyAlt ~= false)
+        if imgui.Checkbox("+ Alt##hkAlt", altCb) then
+            cfg.ui.hotkeyAlt = altCb[0]; saveConfig()
+        end
+        imgui.EndChild()
+
+        imgui.Dummy(imgui.ImVec2(0, 4))
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
         imgui.BeginChild("SetUpdates", imgui.ImVec2(0, updateAvailable and 126 or 96), true)
         imgui.PopStyleColor()
 
@@ -2515,173 +2792,7 @@ local function renderSettingsTab()
     imgui.EndChild()
 end
 
-imgui.OnInitialize(function()
-    imgui.GetIO().IniFilename = nil
-    local config = imgui.ImFontConfig()
-    config.MergeMode = true
-    config.PixelSnapH = true
-    local iconRanges = imgui.new.ImWchar[3](fa.min_range, fa.max_range, 0)
-    imgui.GetIO().Fonts:AddFontFromMemoryCompressedBase85TTF(fa.get_font_data_base85("solid"), 14, config, iconRanges)
-end)
-
-imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, function()
-    local nowClock = os.clock()
-    local dt = math.min(0.05, math.max(0.001, nowClock - lastFrameClock))
-    lastFrameClock = nowClock
-
-    if cfg.ui and cfg.ui.smoothOpen == false then
-        windowAnimAlpha = showWindow[0] and 1.0 or 0.0
-    else
-        local targetAlpha = showWindow[0] and 1.0 or 0.0
-        windowAnimAlpha = windowAnimAlpha + (targetAlpha - windowAnimAlpha) * math.min(1.0, dt * 14.0)
-        if not showWindow[0] and windowAnimAlpha < 0.01 then windowAnimAlpha = 0.0 end
-    end
-    imgui.PushStyleVarFloat(imgui.StyleVar.Alpha, windowAnimAlpha)
-    applyStyle()
-    imgui.SetNextWindowSize(imgui.ImVec2(920, 560), imgui.Cond.FirstUseEver)
-    local winFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoScrollbar
-    if imgui.Begin("ArzGoalTracker_Main", showWindow, winFlags) then
-        local tabs = {
-            { cat = "Цели:",      icon = fa.CALENDAR_DAY,  label = "Цели на день" },
-            { cat = nil,          icon = fa.CALENDAR_WEEK, label = "Цели на неделю" },
-            { cat = nil,          icon = fa.CALENDAR,      label = "Цели на месяц" },
-            { cat = "Аналитика:", icon = fa.COINS or fa.DOLLAR_SIGN or "", label = "Заработки" },
-            { cat = nil,          icon = fa.CHART_PIE,     label = "Графики" },
-            { cat = nil,          icon = fa.CHART_BAR or fa.CHART_LINE or fa.CHART_PIE, label = "Статистика" },
-            { cat = "Система:",   icon = fa.SLIDERS,       label = "Настройки" }
-        }
-
-        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.055, 0.055, 0.058, 1.0))
-        imgui.BeginChild("LeftSidebar", imgui.ImVec2(205, 0), true)
-        imgui.PopStyleColor()
-
-        local sbPos = imgui.GetCursorScreenPos()
-        local sbDl = imgui.GetWindowDrawList()
-        drawIconBadge(sbDl, imgui.ImVec2(sbPos.x + 28, sbPos.y + 26), 14, getFaIcon("BULLSEYE"), colAccent[0], colAccent[1], colAccent[2])
-        imgui.SetCursorPos(imgui.ImVec2(50, 17))
-        imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "Goal Tracker")
-        imgui.SetCursorPosY(48)
-
-        local sbDrawList = imgui.GetWindowDrawList()
-        local activeTargetY = nil
-        local tabPositions = {}
-        for i, t in ipairs(tabs) do
-            if t.cat then
-                imgui.Dummy(imgui.ImVec2(0, 6))
-                imgui.SetCursorPosX(14)
-                imgui.TextDisabled(u8(t.cat))
-                imgui.Dummy(imgui.ImVec2(0, 2))
-            end
-
-            local isActive = (i == currentTab)
-            imgui.SetCursorPosX(10)
-            local p = imgui.GetCursorScreenPos()
-            local btnW, btnH = 185, 34
-            tabPositions[i] = p
-            if isActive then activeTargetY = p.y end
-
-            if isActive then
-                imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
-            else
-                imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.72, 0.74, 0.76, 1.0))
-            end
-
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
-            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(1, 1, 1, 0.05))
-            imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(1, 1, 1, 0.08))
-            if imgui.Button("  " .. t.icon .. u8("   " .. t.label), imgui.ImVec2(btnW, btnH)) then
-                if currentTab ~= i and i == 5 then chartsAnimProgress = 0.0 end
-                if currentTab ~= i and i == 6 then statsAnimProgress = 0.0 end
-                currentTab = i
-            end
-            imgui.PopStyleColor(4)
-        end
-        if activeTargetY then
-            if not sidebarAnimY or (cfg.ui and cfg.ui.smoothMenu == false) then
-                sidebarAnimY = activeTargetY
-            else
-                sidebarAnimY = sidebarAnimY + (activeTargetY - sidebarAnimY) * math.min(1.0, dt * 16.0)
-            end
-            local ap = tabPositions[currentTab]
-            if ap then
-                sbDrawList:AddRectFilled(imgui.ImVec2(ap.x, sidebarAnimY), imgui.ImVec2(ap.x + 185, sidebarAnimY + 34), getAccentU32(0.16), 8.0)
-                sbDrawList:AddRect(imgui.ImVec2(ap.x, sidebarAnimY), imgui.ImVec2(ap.x + 185, sidebarAnimY + 34), getAccentU32(0.75), 8.0, 0, 1.2)
-            end
-        end
-
-        local tgOk = cfg.telegram and cfg.telegram.token ~= "" and cfg.telegram.chatId ~= ""
-        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 78))
-        sbDl:AddCircleFilled(imgui.ImVec2(sbPos.x + 19, sbPos.y + imgui.GetWindowHeight() - 71), 4.0, tgOk and 0xFF2ED573 or 0xFF666666, 12)
-        imgui.SetCursorPos(imgui.ImVec2(28, imgui.GetWindowHeight() - 78))
-        imgui.TextDisabled(u8(tgOk and "TG: Подключён" or "TG: Не настроен"))
-
-        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 58))
-        sbDl:AddCircleFilled(imgui.ImVec2(sbPos.x + 19, sbPos.y + imgui.GetWindowHeight() - 51), 4.0, cfg.ui.hudEnabled and getAccentU32(1.0) or 0xFF666666, 12)
-        imgui.SetCursorPos(imgui.ImVec2(28, imgui.GetWindowHeight() - 58))
-        imgui.TextDisabled(u8(cfg.ui.hudEnabled and "HUD: Включён" or "HUD: Выключен"))
-
-        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 36))
-        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.10, 0.10, 0.11, 1.0))
-        imgui.Button("v" .. SCRIPT_VERSION .. " | /tck", imgui.ImVec2(110, 24))
-        imgui.PopStyleColor()
-        imgui.EndChild()
-
-        imgui.SameLine(0, 0)
-
-        imgui.BeginChild("RightPanel", imgui.ImVec2(0, 0), false)
-        imgui.BeginChild("RightHeader", imgui.ImVec2(0, 50), false)
-        local hp = imgui.GetCursorScreenPos()
-        local hdl = imgui.GetWindowDrawList()
-        drawIconBadge(hdl, imgui.ImVec2(hp.x + 28, hp.y + 25), 14, tabs[currentTab].icon, colAccent[0], colAccent[1], colAccent[2])
-        imgui.SetCursorPos(imgui.ImVec2(52, 16))
-        imgui.Text(u8(tabs[currentTab].label))
-        local sesBadge = "+" .. formatMoneyStr(sessionIncome)
-        local azBadge = "+" .. formatNumber(sessionAZ) .. " AZ"
-        local pdStr, pdRem = getPayDayTimer()
-        local startX = hp.x + imgui.GetWindowWidth() - 425
-        if cfg.ui.showPdTimer ~= false then
-            local pdBg = pdRem <= 120 and 0x28F59E0B or 0x223B82F6
-            local pdBd = pdRem <= 120 and 0x88F59E0B or 0x773B82F6
-            local pdTc = pdRem <= 120 and 0xFFFBBF24 or 0xFF60A5FA
-            local bwPd = drawPill(hdl, imgui.ImVec2(startX, hp.y + 15), u8("до PD: ") .. pdStr, pdBg, pdBd, pdTc)
-            startX = startX + bwPd + 8
-        else
-            startX = hp.x + imgui.GetWindowWidth() - 320
-        end
-        local bw1 = drawPill(hdl, imgui.ImVec2(startX, hp.y + 15), u8("Сессия: ") .. sesBadge, getAccentU32(0.16), getAccentU32(0.55), getAccentU32(1.0))
-        drawPill(hdl, imgui.ImVec2(startX + bw1 + 8, hp.y + 15), azBadge, 0x24F59E0B, 0x77F59E0B, 0xFFFBBF24)
-        imgui.SameLine(imgui.GetWindowWidth() - 102)
-        imgui.SetCursorPosY(13)
-        if imgui.SmallButton(cfg.ui.showInVC and "VC$" or "SA$") then
-            cfg.ui.showInVC = not cfg.ui.showInVC
-            saveConfig()
-        end
-        imgui.SameLine(imgui.GetWindowWidth() - 44)
-        imgui.SetCursorPosY(11)
-        if imgui.Button("X", imgui.ImVec2(28, 28)) then
-            showWindow[0] = false
-        end
-        imgui.EndChild()
-
-        imgui.SetCursorPos(imgui.ImVec2(14, 54))
-        imgui.BeginChild("RightContent", imgui.ImVec2(imgui.GetWindowWidth() - 28, imgui.GetWindowHeight() - 66), false)
-        if currentTab == 1 then renderGoalsTab("day")
-        elseif currentTab == 2 then renderGoalsTab("week")
-        elseif currentTab == 3 then renderGoalsTab("month")
-        elseif currentTab == 4 then renderIncomeSourcesTab()
-        elseif currentTab == 5 then
-            chartsAnimProgress = math.min(1.0, chartsAnimProgress + dt * 2.8)
-            renderChartsTab()
-        elseif currentTab == 6 then
-            statsAnimProgress = math.min(1.0, statsAnimProgress + dt * 2.8)
-            renderStatisticsTab()
-        elseif currentTab == 7 then renderSettingsTab()
-        end
-        imgui.EndChild()
-        imgui.EndChild()
-        imgui.End()
-    end
-
+local function renderGoalEditorModal()
     if showAddModal[0] then
         local modalW = 500
         local modalH = bufType[0] == 0 and 640 or 365
@@ -2924,6 +3035,10 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
         imgui.PopStyleVar()
     end
 
+
+end
+
+local function renderParserModal()
     if showParserModal[0] and parserModalSource then
         local subs = SUB_PARSERS[parserModalSource.key] or {}
         local pmW = 460
@@ -2972,6 +3087,10 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
         imgui.PopStyleVar()
     end
 
+
+end
+
+local function renderAmountModal()
     if showAmountModal[0] then
         imgui.SetNextWindowSize(imgui.ImVec2(320, 145), imgui.Cond.Always)
         if imgui.Begin(u8"Ручной ввод прогресса", showAmountModal, imgui.WindowFlags.NoResize) then
@@ -3020,6 +3139,371 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
             imgui.End()
         end
     end
+
+end
+
+local function getPlayerTrackerRank(totMoney)
+    if totMoney >= 5000000000 then return "Легенда Arizona", 0xFFFBBF24
+    elseif totMoney >= 1000000000 then return "Миллиардер", 0xFFA855F7
+    elseif totMoney >= 250000000 then return "Магнат", 0xFF38BDF8
+    elseif totMoney >= 50000000 then return "Опытный фармила", 0xFF2ED573
+    else return "Начинающий", 0xFF94A3B8 end
+end
+
+local function renderProfileCard()
+    if profilePopupOpen and showWindow[0] then
+        local pw, ph = 300, 320
+        local px = mainWinPos.x + mainWinSize.x + 8
+        local sw = getScreenResolution()
+        if px + pw > sw then px = mainWinPos.x - pw - 8 end
+        imgui.SetNextWindowPos(imgui.ImVec2(px, mainWinPos.y), imgui.Cond.Always)
+        imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
+        local pfFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoSavedSettings
+        imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 12.0)
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.072, 0.075, 0.084, 0.99))
+        imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.45))
+        if imgui.Begin("ArzProfileCard", nil, pfFlags) then
+            local pdl = imgui.GetWindowDrawList()
+            local ppos = imgui.GetWindowPos()
+            if imgui.IsMouseClicked(0) and not avatarHoveredGlobal and not imgui.IsMouseHoveringRect(ppos, imgui.ImVec2(ppos.x + pw, ppos.y + ph), false) then
+                profilePopupOpen = false
+            end
+
+            local _, ppid = sampGetPlayerIdByCharHandle(PLAYER_PED)
+            local nick = (ppid and sampGetPlayerNickname(ppid)) or "Игрок"
+            local okSrv, rawSrv = pcall(sampGetCurrentServerName)
+            local srvName = "Arizona RP"
+            if okSrv and rawSrv and rawSrv ~= "" then
+                local cleanSrv = rawSrv:match("|%s*([^|%[%]]+)") or rawSrv:gsub("Arizona Role Play%s*", ""):gsub("Arizona RP%s*", "")
+                cleanSrv = cleanSrv:gsub("^%s+", ""):gsub("%s+$", "")
+                if cleanSrv ~= "" then srvName = cleanSrv end
+            end
+            if #srvName > 16 then srvName = srvName:sub(1, 14) .. ".." end
+
+            local srvTex = serverIconsCache[srvName]
+            if srvTex == nil then
+                local baseDir = getWorkingDirectory() .. "\\ResHelper\\files\\server_icons\\"
+                local candidates = {
+                    baseDir .. srvName .. ".png",
+                    baseDir .. srvName:gsub("%-", " ") .. ".png",
+                    baseDir .. srvName:gsub("%s+", "-") .. ".png"
+                }
+                srvTex = false
+                for _, cp in ipairs(candidates) do
+                    if doesFileExist(cp) then
+                        local okT, tex = pcall(imgui.CreateTextureFromFile, cp)
+                        if okT and tex then srvTex = tex; break end
+                    end
+                end
+                serverIconsCache[srvName] = srvTex
+            end
+
+            local ar, ag, ab = getEffectiveAccent()
+            local totM = (cfg.stats and cfg.stats.totalMoney) or 0
+            local totA = (cfg.stats and cfg.stats.totalAZ) or 0
+            local totOps = (cfg.stats and cfg.stats.totalOps) or 0
+            local rankName, rankCol = getPlayerTrackerRank(totM)
+            local tgOk = cfg.telegram and cfg.telegram.token ~= "" and cfg.telegram.chatId ~= ""
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 12))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.118, 1.0))
+            imgui.BeginChild("PfHeaderCard", imgui.ImVec2(pw - 24, 78), true)
+            imgui.PopStyleColor()
+            local hdl = imgui.GetWindowDrawList()
+            local hp = imgui.GetWindowPos()
+
+            drawIconBadge(hdl, imgui.ImVec2(hp.x + 30, hp.y + 39), 19, getFaIcon("USER"), ar, ag, ab)
+            hdl:AddCircleFilled(imgui.ImVec2(hp.x + 44, hp.y + 53), 5.0, 0xFF2ED573, 16)
+
+            imgui.SetCursorPos(imgui.ImVec2(58, 10))
+            imgui.Text("%s", u8(nick))
+
+            imgui.SetCursorPos(imgui.ImVec2(58, 30))
+            hdl:AddCircleFilled(imgui.ImVec2(hp.x + 63, hp.y + 37), 3.5, rankCol, 12)
+            imgui.SetCursorPos(imgui.ImVec2(72, 30))
+            imgui.TextDisabled("%s", u8(rankName))
+
+            if srvTex then
+                hdl:AddImage(srvTex, imgui.ImVec2(hp.x + 58, hp.y + 50), imgui.ImVec2(hp.x + 74, hp.y + 66))
+                imgui.SetCursorPos(imgui.ImVec2(78, 50))
+            else
+                imgui.SetCursorPos(imgui.ImVec2(58, 50))
+            end
+            imgui.TextDisabled("%s", u8(srvName))
+
+            drawPill(hdl, imgui.ImVec2(hp.x + pw - 92, hp.y + 47), tgOk and "TG: ON" or "TG: OFF", tgOk and 0x242ED573 or 0x16FFFFFF, tgOk and 0x772ED573 or 0x28FFFFFF, tgOk and 0xFF2ED573 or 0xFF88888E)
+            imgui.EndChild()
+
+            local todayKey = os.date("%Y-%m-%d")
+            local todayRec = cfg.stats and cfg.stats.byDay and cfg.stats.byDay[todayKey]
+            local todayMoney = todayRec and (todayRec.money or 0) or 0
+            local todayAZ = todayRec and (todayRec.az or 0) or 0
+            local bestD = (cfg.stats and cfg.stats.bestDay) or { money = 0 }
+            local sesSec = math.floor(os.clock() - sessionStartClock)
+            local sesTimeStr = string.format("%02d:%02d:%02d", math.floor(sesSec / 3600), math.floor((sesSec % 3600) / 60), sesSec % 60)
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 98))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.118, 1.0))
+            imgui.BeginChild("PfSummaryCard", imgui.ImVec2(pw - 24, 114), true)
+            imgui.PopStyleColor()
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 10))
+            imgui.TextDisabled(u8"За сегодня")
+            imgui.SetCursorPos(imgui.ImVec2(148, 10))
+            imgui.TextDisabled(u8"За всё время")
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 28))
+            imgui.TextColored(imgui.ImVec4(ar, ag, ab, 1.0), "%s", "+" .. formatMoneyStr(todayMoney))
+            imgui.SetCursorPos(imgui.ImVec2(148, 28))
+            imgui.Text("%s", formatMoneyStr(totM))
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 46))
+            imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", "+" .. formatNumber(todayAZ) .. " AZ")
+            imgui.SetCursorPos(imgui.ImVec2(148, 46))
+            imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", formatNumber(totA) .. " AZ")
+
+            imgui.SetCursorPosY(72)
+            imgui.Separator()
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 84))
+            imgui.TextDisabled(u8"Рекорд: ")
+            imgui.SameLine(0, 0)
+            imgui.TextColored(imgui.ImVec4(0.95, 0.42, 0.55, 1.0), "%s", (bestD.money or 0) > 0 and formatMoneyStr(bestD.money) or "Нет")
+
+            imgui.SetCursorPos(imgui.ImVec2(168, 84))
+            imgui.TextDisabled(u8"Сессия: ")
+            imgui.SameLine(0, 0)
+            imgui.TextColored(imgui.ImVec4(0.40, 0.72, 0.98, 1.0), "%s", sesTimeStr)
+            imgui.EndChild()
+
+            local dCnt, dDone, dPct = getPeriodStats("day")
+            imgui.SetCursorPos(imgui.ImVec2(12, 220))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.118, 1.0))
+            imgui.BeginChild("PfGoalCard", imgui.ImVec2(pw - 24, 48), true)
+            imgui.PopStyleColor()
+            imgui.SetCursorPos(imgui.ImVec2(12, 8))
+            imgui.Text("%s", u8(string.format("Цели на день: %d / %d (%.0f%%)", dDone, dCnt, dPct)))
+            local opsStr = "x" .. formatNumber(totOps)
+            imgui.SameLine(pw - 36 - imgui.CalcTextSize(opsStr).x)
+            imgui.TextDisabled("%s", opsStr)
+            local gp = imgui.GetWindowPos()
+            drawGradientBar(imgui.GetWindowDrawList(), imgui.ImVec2(gp.x + 12, gp.y + 30), pw - 48, 6, dPct, getAccentU32(0.95), 0xFF38BDF8)
+            imgui.EndChild()
+
+            imgui.SetCursorPos(imgui.ImVec2(12, 276))
+            local b3W = (pw - 36) / 3
+            if imgui.Button(getFaIcon("BULLSEYE") .. u8" Цели", imgui.ImVec2(b3W, 32)) then currentTab = 1; profilePopupOpen = false end
+            imgui.SameLine(0, 6)
+            if imgui.Button(getFaIcon("CHART_BAR") .. u8" Стата", imgui.ImVec2(b3W, 32)) then currentTab = 6; statsAnimProgress = 0.0; profilePopupOpen = false end
+            imgui.SameLine(0, 6)
+            if imgui.Button(getFaIcon("SLIDERS") .. u8" Опции", imgui.ImVec2(b3W, 32)) then currentTab = 7; profilePopupOpen = false end
+
+            imgui.End()
+        end
+        imgui.PopStyleColor(2)
+        imgui.PopStyleVar()
+    end
+end
+
+imgui.OnInitialize(function()
+    imgui.GetIO().IniFilename = nil
+    local config = imgui.ImFontConfig()
+    config.MergeMode = true
+    config.PixelSnapH = true
+    local iconRanges = imgui.new.ImWchar[3](fa.min_range, fa.max_range, 0)
+    imgui.GetIO().Fonts:AddFontFromMemoryCompressedBase85TTF(fa.get_font_data_base85("solid"), 14, config, iconRanges)
+    local cyrRanges = imgui.GetIO().Fonts:GetGlyphRangesCyrillic()
+    if doesFileExist("C:\\Windows\\Fonts\\arialbd.ttf") then
+        fontBig = imgui.GetIO().Fonts:AddFontFromFileTTF("C:\\Windows\\Fonts\\arialbd.ttf", 18.0, nil, cyrRanges)
+    end
+end)
+
+imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, function()
+    local nowClock = os.clock()
+    local dt = math.min(0.05, math.max(0.001, nowClock - lastFrameClock))
+    lastFrameClock = nowClock
+
+    if cfg.ui and cfg.ui.smoothOpen == false then
+        windowAnimAlpha = showWindow[0] and 1.0 or 0.0
+    else
+        local targetAlpha = showWindow[0] and 1.0 or 0.0
+        windowAnimAlpha = windowAnimAlpha + (targetAlpha - windowAnimAlpha) * math.min(1.0, dt * 14.0)
+        if not showWindow[0] and windowAnimAlpha < 0.01 then windowAnimAlpha = 0.0 end
+    end
+    imgui.PushStyleVarFloat(imgui.StyleVar.Alpha, windowAnimAlpha)
+    applyStyle()
+    imgui.SetNextWindowSize(imgui.ImVec2(920, 560), imgui.Cond.FirstUseEver)
+    local winFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoScrollbar
+    if imgui.Begin("ArzGoalTracker_Main", showWindow, winFlags) then
+        mainWinPos = imgui.GetWindowPos()
+        mainWinSize = imgui.GetWindowSize()
+        local ar, ag, ab = getEffectiveAccent()
+        drawGlowRect(imgui.GetWindowDrawList(), mainWinPos, imgui.ImVec2(mainWinPos.x + mainWinSize.x, mainWinPos.y + mainWinSize.y), sliderRounding[0], ar, ag, ab, 0.12)
+        local tabs = {
+            { cat = "Цели:",      icon = fa.CALENDAR_DAY,  label = "Цели на день" },
+            { cat = nil,          icon = fa.CALENDAR_WEEK, label = "Цели на неделю" },
+            { cat = nil,          icon = fa.CALENDAR,      label = "Цели на месяц" },
+            { cat = "Аналитика:", icon = fa.COINS or fa.DOLLAR_SIGN or "", label = "Заработки" },
+            { cat = nil,          icon = fa.CHART_PIE,     label = "Графики" },
+            { cat = nil,          icon = fa.CHART_BAR or fa.CHART_LINE or fa.CHART_PIE, label = "Статистика" },
+            { cat = "Система:",   icon = fa.SLIDERS,       label = "Настройки" },
+            { cat = nil,          icon = fa.CIRCLE_INFO or fa.INFO_CIRCLE or fa.INFO or "i", label = "О скрипте" }
+        }
+
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.055, 0.055, 0.058, 1.0))
+        imgui.BeginChild("LeftSidebar", imgui.ImVec2(205, 0), true)
+        imgui.PopStyleColor()
+
+        local sbPos = imgui.GetCursorScreenPos()
+        local sbDl = imgui.GetWindowDrawList()
+        drawIconBadge(sbDl, imgui.ImVec2(sbPos.x + 28, sbPos.y + 26), 14, getFaIcon("BULLSEYE"), colAccent[0], colAccent[1], colAccent[2])
+        imgui.SetCursorPos(imgui.ImVec2(50, 17))
+        imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "Goal Tracker")
+        imgui.SetCursorPosY(48)
+
+        local sbDrawList = imgui.GetWindowDrawList()
+        local activeTargetY = nil
+        local tabPositions = {}
+        local sbLeftX = sbPos.x
+        for i, t in ipairs(tabs) do
+            if t.cat then
+                imgui.Dummy(imgui.ImVec2(0, 6))
+                imgui.SetCursorPosX(14)
+                local catP = imgui.GetCursorScreenPos()
+                local catTxt = u8(t.cat)
+                local catW = imgui.CalcTextSize(catTxt).x
+                sbDrawList:AddText(catP, 0xFF707478, catTxt)
+                sbDrawList:AddLine(imgui.ImVec2(catP.x + catW + 10, catP.y + 7), imgui.ImVec2(sbLeftX + 193, catP.y + 7), 0xFF26282B, 1.0)
+                imgui.Dummy(imgui.ImVec2(180, 18))
+            end
+
+            local isActive = (i == currentTab)
+            imgui.SetCursorPosX(10)
+            local p = imgui.GetCursorScreenPos()
+            local btnW, btnH = 185, 34
+            tabPositions[i] = p
+            if isActive then activeTargetY = p.y end
+
+            if imgui.InvisibleButton("##sbtab_" .. i, imgui.ImVec2(btnW, btnH)) then
+                if currentTab ~= i and i == 5 then chartsAnimProgress = 0.0 end
+                if currentTab ~= i and i == 6 then statsAnimProgress = 0.0 end
+                currentTab = i
+            end
+            local isHov = imgui.IsItemHovered()
+            if not isActive and isHov then
+                sbDrawList:AddRectFilled(p, imgui.ImVec2(p.x + btnW, p.y + btnH), 0x0CFFFFFF, 8.0)
+            end
+
+            local itemCol = isActive and getAccentU32(1.0) or (isHov and 0xFFFFFFFF or 0xFFB0B4B8)
+            local icoSz = imgui.CalcTextSize(t.icon)
+            sbDrawList:AddText(imgui.ImVec2(p.x + 22 - icoSz.x / 2, p.y + (btnH - icoSz.y) / 2), itemCol, t.icon)
+            local lblTxt = u8(t.label)
+            local lblSz = imgui.CalcTextSize(lblTxt)
+            sbDrawList:AddText(imgui.ImVec2(p.x + 44, p.y + (btnH - lblSz.y) / 2), itemCol, lblTxt)
+        end
+        if activeTargetY then
+            if not sidebarAnimY or (cfg.ui and cfg.ui.smoothMenu == false) then
+                sidebarAnimY = activeTargetY
+            else
+                sidebarAnimY = sidebarAnimY + (activeTargetY - sidebarAnimY) * math.min(1.0, dt * 16.0)
+            end
+            local ap = tabPositions[currentTab]
+            if ap then
+                sbDrawList:AddRectFilled(imgui.ImVec2(ap.x, sidebarAnimY), imgui.ImVec2(ap.x + 185, sidebarAnimY + 34), getAccentU32(0.16), 8.0)
+                sbDrawList:AddRect(imgui.ImVec2(ap.x, sidebarAnimY), imgui.ImVec2(ap.x + 185, sidebarAnimY + 34), getAccentU32(0.75), 8.0, 0, 1.2)
+                sbDrawList:AddRectFilled(imgui.ImVec2(ap.x + 3, sidebarAnimY + 7), imgui.ImVec2(ap.x + 6, sidebarAnimY + 27), getAccentU32(1.0), 1.5)
+            end
+        end
+
+        local tgOk = cfg.telegram and cfg.telegram.token ~= "" and cfg.telegram.chatId ~= ""
+        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 78))
+        sbDl:AddCircleFilled(imgui.ImVec2(sbPos.x + 19, sbPos.y + imgui.GetWindowHeight() - 71), 4.0, tgOk and 0xFF2ED573 or 0xFF666666, 12)
+        imgui.SetCursorPos(imgui.ImVec2(28, imgui.GetWindowHeight() - 78))
+        imgui.TextDisabled(u8(tgOk and "TG: Подключён" or "TG: Не настроен"))
+
+        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 58))
+        sbDl:AddCircleFilled(imgui.ImVec2(sbPos.x + 19, sbPos.y + imgui.GetWindowHeight() - 51), 4.0, cfg.ui.hudEnabled and getAccentU32(1.0) or 0xFF666666, 12)
+        imgui.SetCursorPos(imgui.ImVec2(28, imgui.GetWindowHeight() - 58))
+        imgui.TextDisabled(u8(cfg.ui.hudEnabled and "HUD: Включён" or "HUD: Выключен"))
+
+        imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 36))
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.10, 0.10, 0.11, 1.0))
+        imgui.Button("v" .. SCRIPT_VERSION .. " | /tck", imgui.ImVec2(110, 24))
+        imgui.PopStyleColor()
+        imgui.EndChild()
+
+        imgui.SameLine(0, 0)
+
+        imgui.BeginChild("RightPanel", imgui.ImVec2(0, 0), false)
+        imgui.BeginChild("RightHeader", imgui.ImVec2(0, 50), false)
+        local hp = imgui.GetCursorScreenPos()
+        local hdl = imgui.GetWindowDrawList()
+        drawIconBadge(hdl, imgui.ImVec2(hp.x + 28, hp.y + 25), 14, tabs[currentTab].icon, colAccent[0], colAccent[1], colAccent[2])
+        imgui.SetCursorPos(imgui.ImVec2(52, 16))
+        imgui.Text(u8(tabs[currentTab].label))
+        local sesBadge = "+" .. formatMoneyStr(sessionIncome)
+        local azBadge = "+" .. formatNumber(sessionAZ) .. " AZ"
+        local pdStr, pdRem = getPayDayTimer()
+        local startX = hp.x + imgui.GetWindowWidth() - 465
+        if cfg.ui.showPdTimer ~= false then
+            local pdBg = pdRem <= 120 and 0x28F59E0B or 0x223B82F6
+            local pdBd = pdRem <= 120 and 0x88F59E0B or 0x773B82F6
+            local pdTc = pdRem <= 120 and 0xFFFBBF24 or 0xFF60A5FA
+            local bwPd = drawPill(hdl, imgui.ImVec2(startX, hp.y + 15), u8("до PD: ") .. pdStr, pdBg, pdBd, pdTc)
+            startX = startX + bwPd + 8
+        else
+            startX = hp.x + imgui.GetWindowWidth() - 320
+        end
+        local bw1 = drawPill(hdl, imgui.ImVec2(startX, hp.y + 15), u8("Сессия: ") .. sesBadge, getAccentU32(0.16), getAccentU32(0.55), getAccentU32(1.0))
+        drawPill(hdl, imgui.ImVec2(startX + bw1 + 8, hp.y + 15), azBadge, 0x24F59E0B, 0x77F59E0B, 0xFFFBBF24)
+        imgui.SameLine(imgui.GetWindowWidth() - 142)
+        imgui.SetCursorPosY(13)
+        if imgui.SmallButton(cfg.ui.showInVC and "VC$" or "SA$") then
+            cfg.ui.showInVC = not cfg.ui.showInVC
+            saveConfig()
+        end
+
+        local avX, avY = hp.x + imgui.GetWindowWidth() - 78, hp.y + 25
+        local mp = imgui.GetMousePos()
+        avatarHoveredGlobal = ((mp.x - avX)^2 + (mp.y - avY)^2) <= 16^2
+        drawIconBadge(hdl, imgui.ImVec2(avX, avY), 13, getFaIcon("USER"), colAccent[0], colAccent[1], colAccent[2])
+        hdl:AddCircleFilled(imgui.ImVec2(avX + 9, avY + 9), 4.0, 0xFF2ED573, 12)
+        imgui.SetCursorScreenPos(imgui.ImVec2(avX - 13, avY - 13))
+        if imgui.InvisibleButton("##profile_btn", imgui.ImVec2(26, 26)) then
+            profilePopupOpen = not profilePopupOpen
+        end
+
+        imgui.SameLine(imgui.GetWindowWidth() - 44)
+        imgui.SetCursorPosY(11)
+        if imgui.Button("X", imgui.ImVec2(28, 28)) then
+            showWindow[0] = false
+        end
+        imgui.EndChild()
+
+        imgui.SetCursorPos(imgui.ImVec2(14, 54))
+        imgui.BeginChild("RightContent", imgui.ImVec2(imgui.GetWindowWidth() - 28, imgui.GetWindowHeight() - 66), false)
+        if currentTab == 1 then renderGoalsTab("day")
+        elseif currentTab == 2 then renderGoalsTab("week")
+        elseif currentTab == 3 then renderGoalsTab("month")
+        elseif currentTab == 4 then renderIncomeSourcesTab()
+        elseif currentTab == 5 then
+            chartsAnimProgress = math.min(1.0, chartsAnimProgress + dt * 2.8)
+            renderChartsTab()
+        elseif currentTab == 6 then
+            statsAnimProgress = math.min(1.0, statsAnimProgress + dt * 2.8)
+            renderStatisticsTab()
+        elseif currentTab == 7 then renderSettingsTab()
+        elseif currentTab == 8 then renderAboutTab()
+        end
+        imgui.EndChild()
+        imgui.EndChild()
+        imgui.End()
+    end
+
+    renderGoalEditorModal()
+    renderParserModal()
+    renderAmountModal()
+    renderProfileCard()
     imgui.PopStyleVar()
 end)
 
@@ -3096,6 +3580,84 @@ imgui.OnFrame(function() return showUpdatePrompt[0] and updateAvailable ~= nil e
         imgui.End()
     end
     imgui.PopStyleColor(2)
+    if profilePopupOpen and showWindow[0] then
+        local pw, ph = 275, 310
+        local px = mainWinPos.x + mainWinSize.x + 8
+        local sw = getScreenResolution()
+        if px + pw > sw then px = mainWinPos.x - pw - 8 end
+        imgui.SetNextWindowPos(imgui.ImVec2(px, mainWinPos.y), imgui.Cond.Always)
+        imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
+        local pfFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoSavedSettings
+        imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 12.0)
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.075, 0.078, 0.088, 0.98))
+        imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.50))
+        if imgui.Begin("ArzProfileCard", nil, pfFlags) then
+            local pdl = imgui.GetWindowDrawList()
+            local ppos = imgui.GetWindowPos()
+            if imgui.IsMouseClicked(0) and not avatarHoveredGlobal and not imgui.IsMouseHoveringRect(ppos, imgui.ImVec2(ppos.x + pw, ppos.y + ph), false) then
+                profilePopupOpen = false
+            end
+
+            local _, ppid = sampGetPlayerIdByCharHandle(PLAYER_PED)
+            local nick = (ppid and sampGetPlayerNickname(ppid)) or "Игрок"
+            local okSrv, srvName = pcall(sampGetCurrentServerName)
+            if not okSrv or not srvName then srvName = "Arizona RP" end
+            if #srvName > 24 then srvName = srvName:sub(1, 22) .. ".." end
+
+            drawIconBadge(pdl, imgui.ImVec2(ppos.x + 36, ppos.y + 36), 20, getFaIcon("USER"), colAccent[0], colAccent[1], colAccent[2])
+            pdl:AddCircleFilled(imgui.ImVec2(ppos.x + 50, ppos.y + 50), 5.5, 0xFF2ED573, 16)
+            imgui.SetCursorPos(imgui.ImVec2(68, 18))
+            imgui.Text("%s", u8(nick))
+            imgui.SetCursorPos(imgui.ImVec2(68, 38))
+            imgui.TextDisabled("%s", u8(srvName))
+
+            imgui.SetCursorPosY(68)
+            imgui.Separator()
+
+            local totM = (cfg.stats and cfg.stats.totalMoney) or 0
+            local totA = (cfg.stats and cfg.stats.totalAZ) or 0
+            local totOps = (cfg.stats and cfg.stats.totalOps) or 0
+            local dCnt, dDone, dPct = getPeriodStats("day")
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 78))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.115, 1.0))
+            imgui.BeginChild("ProfStatsBox", imgui.ImVec2(pw - 28, 96), true)
+            imgui.PopStyleColor()
+            imgui.SetCursorPos(imgui.ImVec2(12, 10))
+            imgui.TextDisabled(u8"За всё время:")
+            imgui.SetCursorPos(imgui.ImVec2(12, 28))
+            imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", formatMoneyStr(totM))
+            imgui.SetCursorPos(imgui.ImVec2(12, 48))
+            imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", formatNumber(totA) .. " AZ")
+            imgui.SetCursorPos(imgui.ImVec2(12, 68))
+            imgui.TextDisabled("%s", u8("Всего операций: x" .. formatNumber(totOps)))
+            imgui.EndChild()
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 182))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.115, 1.0))
+            imgui.BeginChild("ProfDayGoal", imgui.ImVec2(pw - 28, 56), true)
+            imgui.PopStyleColor()
+            imgui.SetCursorPos(imgui.ImVec2(12, 8))
+            imgui.Text("%s", u8(string.format("Цели на день: %d / %d", dDone, dCnt)))
+            local gdp = imgui.GetCursorScreenPos()
+            drawGradientBar(imgui.GetWindowDrawList(), imgui.ImVec2(gdp.x + 12, gdp.y + 4), pw - 52, 7, dPct, getAccentU32(0.95), 0xFF38BDF8)
+            imgui.EndChild()
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 248))
+            local btn3W = (pw - 40) / 3
+            if imgui.Button(u8"Цели", imgui.ImVec2(btn3W, 28)) then currentTab = 1; profilePopupOpen = false end
+            imgui.SameLine(0, 6)
+            if imgui.Button(u8"Статистика", imgui.ImVec2(btn3W, 28)) then currentTab = 6; statsAnimProgress = 0.0; profilePopupOpen = false end
+            imgui.SameLine(0, 6)
+            if imgui.Button("Telegram", imgui.ImVec2(btn3W, 28)) then currentTab = 7; settingsSubTab = 2; profilePopupOpen = false end
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 282))
+            imgui.TextDisabled("%s", u8("Версия: v" .. SCRIPT_VERSION .. " | Хоткей: " .. ((cfg.ui.hotkeyAlt ~= false and "Alt+" or "") .. getKeyNameSafe(cfg.ui.hotkeyKey or 0x47))))
+            imgui.End()
+        end
+        imgui.PopStyleColor(2)
+        imgui.PopStyleVar()
+    end
     imgui.PopStyleVar()
 end)
 
@@ -3176,6 +3738,84 @@ imgui.OnFrame(function() return cfg.ui and cfg.ui.hudEnabled and not isPauseMenu
         imgui.End()
     end
     imgui.PopStyleColor(2)
+    if profilePopupOpen and showWindow[0] then
+        local pw, ph = 275, 310
+        local px = mainWinPos.x + mainWinSize.x + 8
+        local sw = getScreenResolution()
+        if px + pw > sw then px = mainWinPos.x - pw - 8 end
+        imgui.SetNextWindowPos(imgui.ImVec2(px, mainWinPos.y), imgui.Cond.Always)
+        imgui.SetNextWindowSize(imgui.ImVec2(pw, ph), imgui.Cond.Always)
+        local pfFlags = imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoSavedSettings
+        imgui.PushStyleVarFloat(imgui.StyleVar.WindowRounding, 12.0)
+        imgui.PushStyleColor(imgui.Col.WindowBg, imgui.ImVec4(0.075, 0.078, 0.088, 0.98))
+        imgui.PushStyleColor(imgui.Col.Border, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.50))
+        if imgui.Begin("ArzProfileCard", nil, pfFlags) then
+            local pdl = imgui.GetWindowDrawList()
+            local ppos = imgui.GetWindowPos()
+            if imgui.IsMouseClicked(0) and not avatarHoveredGlobal and not imgui.IsMouseHoveringRect(ppos, imgui.ImVec2(ppos.x + pw, ppos.y + ph), false) then
+                profilePopupOpen = false
+            end
+
+            local _, ppid = sampGetPlayerIdByCharHandle(PLAYER_PED)
+            local nick = (ppid and sampGetPlayerNickname(ppid)) or "Игрок"
+            local okSrv, srvName = pcall(sampGetCurrentServerName)
+            if not okSrv or not srvName then srvName = "Arizona RP" end
+            if #srvName > 24 then srvName = srvName:sub(1, 22) .. ".." end
+
+            drawIconBadge(pdl, imgui.ImVec2(ppos.x + 36, ppos.y + 36), 20, getFaIcon("USER"), colAccent[0], colAccent[1], colAccent[2])
+            pdl:AddCircleFilled(imgui.ImVec2(ppos.x + 50, ppos.y + 50), 5.5, 0xFF2ED573, 16)
+            imgui.SetCursorPos(imgui.ImVec2(68, 18))
+            imgui.Text("%s", u8(nick))
+            imgui.SetCursorPos(imgui.ImVec2(68, 38))
+            imgui.TextDisabled("%s", u8(srvName))
+
+            imgui.SetCursorPosY(68)
+            imgui.Separator()
+
+            local totM = (cfg.stats and cfg.stats.totalMoney) or 0
+            local totA = (cfg.stats and cfg.stats.totalAZ) or 0
+            local totOps = (cfg.stats and cfg.stats.totalOps) or 0
+            local dCnt, dDone, dPct = getPeriodStats("day")
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 78))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.115, 1.0))
+            imgui.BeginChild("ProfStatsBox", imgui.ImVec2(pw - 28, 96), true)
+            imgui.PopStyleColor()
+            imgui.SetCursorPos(imgui.ImVec2(12, 10))
+            imgui.TextDisabled(u8"За всё время:")
+            imgui.SetCursorPos(imgui.ImVec2(12, 28))
+            imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", formatMoneyStr(totM))
+            imgui.SetCursorPos(imgui.ImVec2(12, 48))
+            imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", formatNumber(totA) .. " AZ")
+            imgui.SetCursorPos(imgui.ImVec2(12, 68))
+            imgui.TextDisabled("%s", u8("Всего операций: x" .. formatNumber(totOps)))
+            imgui.EndChild()
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 182))
+            imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.10, 0.105, 0.115, 1.0))
+            imgui.BeginChild("ProfDayGoal", imgui.ImVec2(pw - 28, 56), true)
+            imgui.PopStyleColor()
+            imgui.SetCursorPos(imgui.ImVec2(12, 8))
+            imgui.Text("%s", u8(string.format("Цели на день: %d / %d", dDone, dCnt)))
+            local gdp = imgui.GetCursorScreenPos()
+            drawGradientBar(imgui.GetWindowDrawList(), imgui.ImVec2(gdp.x + 12, gdp.y + 4), pw - 52, 7, dPct, getAccentU32(0.95), 0xFF38BDF8)
+            imgui.EndChild()
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 248))
+            local btn3W = (pw - 40) / 3
+            if imgui.Button(u8"Цели", imgui.ImVec2(btn3W, 28)) then currentTab = 1; profilePopupOpen = false end
+            imgui.SameLine(0, 6)
+            if imgui.Button(u8"Статистика", imgui.ImVec2(btn3W, 28)) then currentTab = 6; statsAnimProgress = 0.0; profilePopupOpen = false end
+            imgui.SameLine(0, 6)
+            if imgui.Button("Telegram", imgui.ImVec2(btn3W, 28)) then currentTab = 7; settingsSubTab = 2; profilePopupOpen = false end
+
+            imgui.SetCursorPos(imgui.ImVec2(14, 282))
+            imgui.TextDisabled("%s", u8("Версия: v" .. SCRIPT_VERSION .. " | Хоткей: " .. ((cfg.ui.hotkeyAlt ~= false and "Alt+" or "") .. getKeyNameSafe(cfg.ui.hotkeyKey or 0x47))))
+            imgui.End()
+        end
+        imgui.PopStyleColor(2)
+        imgui.PopStyleVar()
+    end
     imgui.PopStyleVar()
 end).HideCursor = true
 
@@ -3190,7 +3830,25 @@ function main()
         showWindow[0] = not showWindow[0]
     end)
     sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Скрипт загружен! Команда: {1AE591}/tck", -1)
-    wait(-1)
+    while true do
+        wait(0)
+        if waitingForHotkey then
+            for vk = 0x08, 0xFE do
+                if vk ~= 0x10 and vk ~= 0x11 and vk ~= 0x12 and vk ~= 0xA4 and vk ~= 0xA5 and isKeyJustPressed(vk) then
+                    cfg.ui.hotkeyKey = vk
+                    waitingForHotkey = false
+                    saveConfig()
+                    break
+                end
+            end
+        elseif cfg.ui and cfg.ui.hotkeyEnabled ~= false then
+            local hk = cfg.ui.hotkeyKey or 0x47
+            local altOk = (cfg.ui.hotkeyAlt == false) or isKeyDown(0x12)
+            if altOk and isKeyJustPressed(hk) and not sampIsChatInputActive() and not isSampfuncsConsoleActive() then
+                showWindow[0] = not showWindow[0]
+            end
+        end
+    end
 end
 
 function onScriptTerminate(script, quitGame)
