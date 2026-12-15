@@ -319,12 +319,20 @@ local function downloadUpdate(info)
                 updateStatusText = "Ошибка: файл не найден на GitHub (404)"
                 return
             end
+            if content:sub(1, 3) == "\239\187\191" then content = content:sub(4) end
+            if content:find(u8("Скрипт загружен"), 1, true) then
+                content = u8:decode(content)
+            end
             local out, err = io.open(thisScript().path, "wb")
             if out then
                 out:write(content)
                 out:close()
                 sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Скрипт обновлён до версии {1AE591}v" .. tostring(info.version) .. "{FFFFFF}! Перезагрузка...", -1)
-                thisScript():reload()
+                updateStatusText = "Обновлено до v" .. tostring(info.version)
+                lua_thread.create(function()
+                    wait(800)
+                    thisScript():reload()
+                end)
             else
                 updateStatusText = "Ошибка записи скрипта: " .. tostring(err)
             end
