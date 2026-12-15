@@ -320,8 +320,39 @@ local function downloadUpdate(info)
                 return
             end
             if content:sub(1, 3) == "\239\187\191" then content = content:sub(4) end
-            if content:find(u8("Скрипт загружен"), 1, true) then
-                content = u8:decode(content)
+            if content:find("\208\161\208\186\209\128\208\184\208\191\209\130", 1, true) then
+                local res = {}
+                local i, len = 1, #content
+                while i <= len do
+                    local b = content:byte(i)
+                    if b < 128 then
+                        table.insert(res, string.char(b))
+                        i = i + 1
+                    elseif b == 208 and i + 1 <= len then
+                        local b2 = content:byte(i + 1)
+                        if b2 == 129 then table.insert(res, string.char(168))
+                        elseif b2 >= 144 and b2 <= 191 then table.insert(res, string.char(b2 + 48))
+                        end
+                        i = i + 2
+                    elseif b == 209 and i + 1 <= len then
+                        local b2 = content:byte(i + 1)
+                        if b2 == 145 then table.insert(res, string.char(184))
+                        elseif b2 >= 128 and b2 <= 143 then table.insert(res, string.char(b2 + 112))
+                        end
+                        i = i + 2
+                    elseif b == 226 and i + 2 <= len then
+                        local b2, b3 = content:byte(i + 1), content:byte(i + 2)
+                        if b2 == 132 and b3 == 150 then table.insert(res, string.char(185)) -- №
+                        elseif b2 == 128 and b3 == 162 then table.insert(res, string.char(149)) -- •
+                        elseif b2 == 150 and b3 == 136 then table.insert(res, "#")
+                        elseif b2 == 150 and b3 == 145 then table.insert(res, "-")
+                        else table.insert(res, "?") end
+                        i = i + 3
+                    else
+                        i = i + 1
+                    end
+                end
+                content = table.concat(res)
             end
             local out, err = io.open(thisScript().path, "wb")
             if out then
@@ -2059,7 +2090,7 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
 
         imgui.SetCursorPos(imgui.ImVec2(14, imgui.GetWindowHeight() - 36))
         imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.10, 0.10, 0.11, 1.0))
-        imgui.Button("v1.3.0 | /tck", imgui.ImVec2(110, 24))
+        imgui.Button("v" .. SCRIPT_VERSION .. " | /tck", imgui.ImVec2(110, 24))
         imgui.PopStyleColor()
         imgui.EndChild()
 
