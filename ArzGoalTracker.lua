@@ -1,7 +1,7 @@
 script_name("ArzGoalTracker")
 script_authors("FunPay - Alexsander997")
 script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
-script_version("1.3.3")
+script_version("1.3.4")
 
 require "lib.moonloader"
 require "lib.sampfuncs"
@@ -24,7 +24,7 @@ local u8 = encoding.UTF8
 
 local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
 local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
-local SCRIPT_VERSION = "1.3.3"
+local SCRIPT_VERSION = "1.3.4"
 local UPDATE_URL = "https://raw.githubusercontent.com/LoyderskiYy/ArzGoalTracker/refs/heads/main/version.json"
 
 local COLOR_SWATCHES = {
@@ -160,6 +160,14 @@ local DEFAULT_CONFIG = {
         bigIncomeThreshold = 5000000
     },
     subParsers = {},
+    stats = {
+        totalMoney = 0,
+        totalAZ = 0,
+        totalOps = 0,
+        allSources = {},
+        byDay = {},
+        bestDay = { date = "", money = 0 }
+    },
     defaultStockPrice = 150000
 }
 
@@ -175,6 +183,13 @@ local updateAvailable = nil
 local updateChecking = false
 local sessionBySource = {}
 local sessionEvents = {}
+local sessionStartClock = os.clock()
+local statsPeriodTab = 1
+local statsFilterSources = {}
+local expandedStatsDays = {}
+local expandedStatsSources = {}
+local statsAnimProgress = 0.0
+local chartsAnimProgress = 0.0
 local currentTab = 1
 local settingsSubTab = 1
 local expandedGoals = {}
@@ -529,6 +544,10 @@ local function isSourceEnabled(key)
         key = "personal_account"
     end
     if not cfg.subParsers then cfg.subParsers = {} end
+    if not cfg.stats then cfg.stats = deepCopy(DEFAULT_CONFIG.stats) end
+    if not cfg.stats.byDay then cfg.stats.byDay = {} end
+    if not cfg.stats.allSources then cfg.stats.allSources = {} end
+    if not cfg.stats.bestDay then cfg.stats.bestDay = { date = "", money = 0 } end
     if not cfg.incomeSources then return true end
     if cfg.incomeSources[key] == nil then return true end
     return cfg.incomeSources[key]
@@ -634,6 +653,10 @@ local function loadConfig()
         end
     end
     if not cfg.subParsers then cfg.subParsers = {} end
+    if not cfg.stats then cfg.stats = deepCopy(DEFAULT_CONFIG.stats) end
+    if not cfg.stats.byDay then cfg.stats.byDay = {} end
+    if not cfg.stats.allSources then cfg.stats.allSources = {} end
+    if not cfg.stats.bestDay then cfg.stats.bestDay = { date = "", money = 0 } end
     if not cfg.incomeSources then
         cfg.incomeSources = deepCopy(DEFAULT_CONFIG.incomeSources)
     end
@@ -739,6 +762,26 @@ local function addIncome(amount, source, sourceKey)
     local statKey = (sourceKey and sourceKey:match("^personal_account_")) and "personal_account" or (sourceKey or "other")
     sessionBySource[statKey] = (sessionBySource[statKey] or 0) + amount
     table.insert(sessionEvents, 1, { time = os.date("%H:%M:%S"), source = source or "Доход", amount = amount, key = statKey })
+    local todayKey = os.date("%Y-%m-%d")
+    cfg.stats = cfg.stats or deepCopy(DEFAULT_CONFIG.stats)
+    cfg.stats.byDay[todayKey] = cfg.stats.byDay[todayKey] or { money = 0, az = 0, ops = 0, sources = {} }
+    local dayRec = cfg.stats.byDay[todayKey]
+    dayRec.money = (dayRec.money or 0) + amount
+    dayRec.ops = (dayRec.ops or 0) + 1
+    dayRec.sources[statKey] = dayRec.sources[statKey] or { sum = 0, count = 0 }
+    dayRec.sources[statKey].sum = dayRec.sources[statKey].sum + amount
+    dayRec.sources[statKey].count = dayRec.sources[statKey].count + 1
+    dayRec.log = dayRec.log or {}
+    table.insert(dayRec.log, 1, { time = os.date("%H:%M:%S"), source = source or "Доход", amount = amount, key = statKey, isAZ = false })
+    if #dayRec.log > 50 then table.remove(dayRec.log) end
+    cfg.stats.totalMoney = (cfg.stats.totalMoney or 0) + amount
+    cfg.stats.totalOps = (cfg.stats.totalOps or 0) + 1
+    cfg.stats.allSources[statKey] = cfg.stats.allSources[statKey] or { sum = 0, count = 0 }
+    cfg.stats.allSources[statKey].sum = cfg.stats.allSources[statKey].sum + amount
+    cfg.stats.allSources[statKey].count = cfg.stats.allSources[statKey].count + 1
+    if dayRec.money > (cfg.stats.bestDay.money or 0) then
+        cfg.stats.bestDay = { date = os.date("%d.%m.%Y"), money = dayRec.money }
+    end
     if #sessionEvents > 12 then table.remove(sessionEvents) end
 
     if cfg.telegram.notifyBigIncome and amount >= (cfg.telegram.bigIncomeThreshold or 5000000) then
@@ -790,7 +833,7 @@ local function addIncome(amount, source, sourceKey)
         end
     end
 
-    if updated then saveConfig() end
+    saveConfig()
 end
 
 local function addAZ(amount, source)
@@ -798,6 +841,23 @@ local function addAZ(amount, source)
     if not isSourceEnabled("az_coins") then return end
     sessionAZ = sessionAZ + amount
     table.insert(sessionEvents, 1, { time = os.date("%H:%M:%S"), source = (source or "AZ-Coins"), amount = amount, isAZ = true })
+    local todayKey = os.date("%Y-%m-%d")
+    cfg.stats = cfg.stats or deepCopy(DEFAULT_CONFIG.stats)
+    cfg.stats.byDay[todayKey] = cfg.stats.byDay[todayKey] or { money = 0, az = 0, ops = 0, sources = {} }
+    local dayRec = cfg.stats.byDay[todayKey]
+    dayRec.az = (dayRec.az or 0) + amount
+    dayRec.ops = (dayRec.ops or 0) + 1
+    dayRec.sources["az_coins"] = dayRec.sources["az_coins"] or { sum = 0, count = 0 }
+    dayRec.sources["az_coins"].sum = dayRec.sources["az_coins"].sum + amount
+    dayRec.sources["az_coins"].count = dayRec.sources["az_coins"].count + 1
+    dayRec.log = dayRec.log or {}
+    table.insert(dayRec.log, 1, { time = os.date("%H:%M:%S"), source = source or "AZ-Coins", amount = amount, key = "az_coins", isAZ = true })
+    if #dayRec.log > 50 then table.remove(dayRec.log) end
+    cfg.stats.totalAZ = (cfg.stats.totalAZ or 0) + amount
+    cfg.stats.totalOps = (cfg.stats.totalOps or 0) + 1
+    cfg.stats.allSources["az_coins"] = cfg.stats.allSources["az_coins"] or { sum = 0, count = 0 }
+    cfg.stats.allSources["az_coins"].sum = cfg.stats.allSources["az_coins"].sum + amount
+    cfg.stats.allSources["az_coins"].count = cfg.stats.allSources["az_coins"].count + 1
     if #sessionEvents > 12 then table.remove(sessionEvents) end
 
     local updated = false
@@ -812,7 +872,7 @@ local function addAZ(amount, source)
             updated = true
         end
     end
-    if updated then saveConfig() end
+    saveConfig()
 end
 
 function sampev.onServerMessage(color, text)
@@ -1617,15 +1677,25 @@ local function renderChartsTab()
     local totalDone = dDone + wDone + mDone
     local totalPct = totalGoals > 0 and (totalDone / totalGoals) * 100 or 0
 
-    local topSourceName, topSourceSum = "Нет данных", 0
+    local todayKey = os.date("%Y-%m-%d")
+    local todayRec = cfg.stats and cfg.stats.byDay and cfg.stats.byDay[todayKey]
+    local todayMoney = todayRec and (todayRec.money or 0) or 0
+    local todayAZ = todayRec and (todayRec.az or 0) or 0
+    local todaySources = todayRec and todayRec.sources or {}
+
+    local hoursElapsed = math.max(1 / 60, (os.clock() - sessionStartClock) / 3600)
+    local ratePerHour = math.floor(sessionIncome / hoursElapsed)
+
     local sourceBreakdown = {}
+    local breakdownTotal = 0
     for _, s in ipairs(INCOME_SOURCES_LIST) do
-        local val = sessionBySource[s.key] or 0
-        if val > 0 then
-            table.insert(sourceBreakdown, { name = s.name, val = val, color = s.color })
-            if val > topSourceSum then
-                topSourceSum = val
-                topSourceName = s.name
+        if not s.isAZ then
+            local st = todaySources[s.key]
+            local val = st and (st.sum or 0) or (sessionBySource[s.key] or 0)
+            local cnt = st and (st.count or 0) or 0
+            if val > 0 then
+                table.insert(sourceBreakdown, { name = s.name, val = val, count = cnt, color = s.color })
+                breakdownTotal = breakdownTotal + val
             end
         end
     end
@@ -1633,12 +1703,11 @@ local function renderChartsTab()
 
     local availW = imgui.GetContentRegionAvail().x
     local kpiW = (availW - 24) / 4
-
     local kpis = {
-        { title = "Доход за сессию", val = "+" .. formatNumber(sessionIncome) .. "$", icon = "COINS", color = {colAccent[0], colAccent[1], colAccent[2]} },
-        { title = "Выполнено целей", val = string.format("%d / %d (%.0f%%)", totalDone, totalGoals, totalPct), icon = "CHECK", color = {0.20, 0.82, 0.45} },
-        { title = "Дневной прогресс", val = string.format("%.0f%% (%d/%d)", dPct, dDone, dCnt), icon = "CALENDAR_DAY", color = {0.25, 0.65, 0.95} },
-        { title = "Топ-источник", val = topSourceSum > 0 and (topSourceName .. " (" .. formatNumber(topSourceSum) .. "$)") or "Пока пусто", icon = "TROPHY", color = {0.95, 0.68, 0.15} }
+        { title = "За сегодня",     val = "+" .. formatMoneyStr(todayMoney),                      icon = "WALLET",       color = {colAccent[0], colAccent[1], colAccent[2]} },
+        { title = "За сессию",      val = "+" .. formatMoneyStr(sessionIncome) .. " | " .. formatNumber(sessionAZ) .. " AZ", icon = "COINS", color = {0.95, 0.72, 0.15} },
+        { title = "Цели (готово)",  val = string.format("%d / %d (%.0f%%)", totalDone, totalGoals, totalPct), icon = "CHECK", color = {0.20, 0.82, 0.45} },
+        { title = "Темп фарма",     val = "~" .. formatMoneyStr(ratePerHour) .. "/ч",             icon = "BOLT",         color = {0.30, 0.72, 0.98} }
     }
 
     for i, k in ipairs(kpis) do
@@ -1649,9 +1718,9 @@ local function renderChartsTab()
         local dl = imgui.GetWindowDrawList()
         drawIconBadge(dl, imgui.ImVec2(sp.x + 22, sp.y + 32), 14, getFaIcon(k.icon), k.color[1], k.color[2], k.color[3])
         imgui.SetCursorPos(imgui.ImVec2(44, 12))
-        imgui.TextDisabled(u8(k.title))
+        imgui.TextDisabled("%s", u8(k.title))
         imgui.SetCursorPos(imgui.ImVec2(44, 32))
-        imgui.TextColored(imgui.ImVec4(k.color[1], k.color[2], k.color[3], 1.0), u8(k.val))
+        imgui.TextColored(imgui.ImVec4(k.color[1], k.color[2], k.color[3], 1.0), "%s", u8(k.val))
         imgui.EndChild()
         if i < #kpis then imgui.SameLine(0, 8) end
     end
@@ -1663,39 +1732,57 @@ local function renderChartsTab()
     imgui.BeginChild("ChartsRingsCard", imgui.ImVec2(halfW, 175), true)
     imgui.PopStyleColor()
     imgui.SetCursorPos(imgui.ImVec2(14, 10))
-    imgui.Text(u8"Выполнение по периодам")
+    imgui.Text(u8"Прогресс целей по периодам")
     local rp = imgui.GetCursorScreenPos()
-    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.18, rp.y + 62), 38, 7, dPct, "День", string.format("%d/%d", dDone, dCnt))
-    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.50, rp.y + 62), 38, 7, wPct, "Неделя", string.format("%d/%d", wDone, wCnt))
-    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.82, rp.y + 62), 38, 7, mPct, "Месяц", string.format("%d/%d", mDone, mCnt))
+    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.18, rp.y + 62), 38, 7, dPct * chartsAnimProgress, "День", string.format("%d/%d", dDone, dCnt))
+    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.50, rp.y + 62), 38, 7, wPct * chartsAnimProgress, "Неделя", string.format("%d/%d", wDone, wCnt))
+    drawRingChart(imgui.ImVec2(rp.x + halfW * 0.82, rp.y + 62), 38, 7, mPct * chartsAnimProgress, "Месяц", string.format("%d/%d", mDone, mCnt))
     imgui.EndChild()
 
     imgui.SameLine(0, 8)
 
     imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
-    imgui.BeginChild("ChartsSourcesCard", imgui.ImVec2(halfW, 175), true)
+    imgui.BeginChild("ChartsDonutCard", imgui.ImVec2(halfW, 175), true)
     imgui.PopStyleColor()
     imgui.SetCursorPos(imgui.ImVec2(14, 10))
-    imgui.Text(u8"Структура дохода за сессию")
-    imgui.Separator()
+    imgui.Text(u8"Доли заработков за сегодня")
+    local dp = imgui.GetCursorScreenPos()
+    local ddl = imgui.GetWindowDrawList()
+    local dCenter = imgui.ImVec2(dp.x + 62, dp.y + 66)
+    local dRadius = 42
 
-    if #sourceBreakdown == 0 then
-        imgui.SetCursorPos(imgui.ImVec2(14, 75))
-        imgui.TextDisabled(u8"Заработков за текущую сессию пока не зафиксировано")
+    if breakdownTotal <= 0 then
+        ddl:AddCircle(dCenter, dRadius, 0x1AFFFFFF, 36, 12)
+        imgui.SetCursorPos(imgui.ImVec2(124, 72))
+        imgui.TextDisabled(u8"За сегодня доходов пока нет")
     else
-        local sdl = imgui.GetWindowDrawList()
-        local barW = halfW - 28
-        for idx = 1, math.min(4, #sourceBreakdown) do
+        local curAng = -math.pi / 2
+        local fullSweep = 2 * math.pi * chartsAnimProgress
+        for _, sb in ipairs(sourceBreakdown) do
+            local segSweep = (sb.val / breakdownTotal) * fullSweep
+            if segSweep > 0.02 then
+                local segCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(sb.color[1], sb.color[2], sb.color[3], 0.95))
+                ddl:PathArcTo(dCenter, dRadius, curAng, curAng + segSweep, 28)
+                ddl:PathStroke(segCol, 0, 11)
+            end
+            curAng = curAng + segSweep
+        end
+        local midTxt = #sourceBreakdown .. u8" ист."
+        local mts = imgui.CalcTextSize(midTxt)
+        ddl:AddText(imgui.ImVec2(dCenter.x - mts.x / 2, dCenter.y - mts.y / 2), 0xFFDDDDDD, midTxt)
+
+        local lx = 122
+        local ly = 36
+        for idx = 1, math.min(5, #sourceBreakdown) do
             local sb = sourceBreakdown[idx]
-            local share = sessionIncome > 0 and (sb.val / sessionIncome) * 100 or 0
-            local colU32 = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(sb.color[1], sb.color[2], sb.color[3], 0.92))
-            imgui.SetCursorPosX(14)
-            imgui.Text(u8(string.format("%s — %s$ (%.0f%%)", sb.name, formatNumber(sb.val), share)))
-            imgui.SetCursorPosX(14)
-            local bp = imgui.GetCursorScreenPos()
-            sdl:AddRectFilled(bp, imgui.ImVec2(bp.x + barW, bp.y + 7), 0x18FFFFFF, 3.5)
-            sdl:AddRectFilled(bp, imgui.ImVec2(bp.x + barW * (share / 100), bp.y + 7), colU32, 3.5)
-            imgui.Dummy(imgui.ImVec2(barW, 10))
+            local share = (sb.val / breakdownTotal) * 100
+            local dotC = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(sb.color[1], sb.color[2], sb.color[3], 1.0))
+            ddl:AddCircleFilled(imgui.ImVec2(dp.x + lx - 10, dp.y + (ly - 30) + 7), 4.0, dotC, 12)
+            imgui.SetCursorPos(imgui.ImVec2(lx, ly))
+            imgui.Text("%s", u8(string.format("%s (%.0f%%)", sb.name, share)))
+            imgui.SameLine(halfW - 105)
+            imgui.TextColored(imgui.ImVec4(sb.color[1], sb.color[2], sb.color[3], 1.0), "%s", formatMoneyStr(sb.val))
+            ly = ly + 22
         end
     end
     imgui.EndChild()
@@ -1703,14 +1790,14 @@ local function renderChartsTab()
     imgui.Dummy(imgui.ImVec2(0, 4))
 
     imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
-    imgui.BeginChild("ChartsBars", imgui.ImVec2(0, 145), true)
+    imgui.BeginChild("ChartsBars", imgui.ImVec2(halfW, 0), true)
     imgui.PopStyleColor()
     imgui.SetCursorPos(imgui.ImVec2(14, 10))
-    imgui.Text(u8"Детальный прогресс по всем целям (" .. totalGoals .. ")")
+    imgui.Text(u8"Прогресс целей (" .. totalGoals .. ")")
     imgui.Separator()
 
     local dl = imgui.GetWindowDrawList()
-    local barAvailW = availW - 28
+    local barAvailW = halfW - 28
     if totalGoals == 0 then
         imgui.SetCursorPos(imgui.ImVec2(14, 48))
         imgui.TextDisabled(u8"Цели ещё не созданы")
@@ -1718,48 +1805,488 @@ local function renderChartsTab()
         for _, g in ipairs(cfg.goals) do
             local pct = g.target > 0 and math.min(100, (g.current / g.target) * 100) or 0
             local unit = g.type == "auto" and "$" or (g.type == "az" and " AZ" or "")
-            local pTag = g.period == "day" and "День" or (g.period == "week" and "Неделя" or "Месяц")
-            local barCol = pct >= 100 and 0xFF2ED573 or getAccentU32(0.88)
+            local pTag = g.period == "day" and "Д" or (g.period == "week" and "Н" or "М")
+            local c1 = pct >= 100 and 0xFF10B981 or getAccentU32(0.95)
+            local c2 = pct >= 100 and 0xFF34D399 or 0xFF38BDF8
 
             imgui.SetCursorPosX(14)
-            imgui.Text(u8(string.format("[%s] %s", pTag, g.title)))
-            imgui.SameLine(availW - 210)
-            imgui.TextDisabled(string.format("%s / %s%s (%.1f%%)", formatNumber(g.current), formatNumber(g.target), unit, pct))
+            imgui.Text("%s", u8(string.format("[%s] %s", pTag, g.title)))
+            local pctStr = string.format("%.0f%%", pct)
+            imgui.SameLine(halfW - 16 - imgui.CalcTextSize(pctStr).x)
+            imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", pctStr)
 
             imgui.SetCursorPosX(14)
             local sp = imgui.GetCursorScreenPos()
-            dl:AddRectFilled(sp, imgui.ImVec2(sp.x + barAvailW, sp.y + 10), 0x18FFFFFF, 5.0)
-            if pct > 0 then
-                dl:AddRectFilled(sp, imgui.ImVec2(sp.x + barAvailW * (pct / 100), sp.y + 10), barCol, 5.0)
+            drawGradientBar(dl, sp, barAvailW, 8, pct * chartsAnimProgress, c1, c2)
+            imgui.Dummy(imgui.ImVec2(barAvailW, 12))
+        end
+    end
+    imgui.EndChild()
+
+    imgui.SameLine(0, 8)
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("ChartsEvents", imgui.ImVec2(halfW, 0), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 10))
+    imgui.Text(u8"Лента последних заработков")
+    imgui.Separator()
+    if #sessionEvents == 0 then
+        imgui.SetCursorPos(imgui.ImVec2(14, 48))
+        imgui.TextDisabled(u8"Событий за сессию пока нет")
+    else
+        local edl = imgui.GetWindowDrawList()
+        local evW = halfW - 28
+        for eIdx = 1, math.min(7, #sessionEvents) do
+            local ev = sessionEvents[eIdx]
+            imgui.SetCursorPosX(14)
+            local ep = imgui.GetCursorScreenPos()
+            edl:AddCircleFilled(imgui.ImVec2(ep.x + 5, ep.y + 8), 3.5, ev.isAZ and 0xFFFBBF24 or getAccentU32(1.0), 12)
+            edl:AddText(imgui.ImVec2(ep.x + 15, ep.y + 1), 0xFF888888, ev.time)
+            edl:AddText(imgui.ImVec2(ep.x + 76, ep.y + 1), 0xFFEEEEEE, u8(ev.source))
+            local sTxt = "+" .. formatNumber(ev.amount) .. (ev.isAZ and " AZ" or "$")
+            edl:AddText(imgui.ImVec2(ep.x + evW - imgui.CalcTextSize(sTxt).x, ep.y + 1), ev.isAZ and 0xFFFBBF24 or getAccentU32(1.0), sTxt)
+            imgui.Dummy(imgui.ImVec2(evW, 20))
+        end
+    end
+    imgui.EndChild()
+end
+
+local function isStatsFilterEmpty()
+    for _, v in pairs(statsFilterSources) do
+        if v then return false end
+    end
+    return true
+end
+
+local function isStatsKeyIncluded(sk)
+    if isStatsFilterEmpty() then return true end
+    return statsFilterSources[sk] == true
+end
+
+local function isOnlyAZFilter()
+    local cnt, hasAz = 0, false
+    for k, v in pairs(statsFilterSources) do
+        if v then
+            cnt = cnt + 1
+            if k == "az_coins" then hasAz = true end
+        end
+    end
+    return cnt == 1 and hasAz
+end
+
+local function collectStatsForPeriod(mode)
+    local money, az, ops = 0, 0, 0
+    local sources = {}
+    local daysList = {}
+    local opsBySource = {}
+    local byDay = (cfg.stats and cfg.stats.byDay) or {}
+    local useAll = isStatsFilterEmpty()
+
+    if mode == 4 then
+        local allSrc = (cfg.stats and cfg.stats.allSources) or {}
+        for k, v in pairs(allSrc) do
+            if useAll or statsFilterSources[k] then
+                local s = v.sum or 0
+                local c = v.count or 0
+                sources[k] = { sum = s, count = c }
+                if k == "az_coins" then az = az + s else money = money + s end
+                ops = ops + c
             end
-            imgui.Dummy(imgui.ImVec2(barAvailW, 14))
+        end
+    end
+
+    local curDay = os.date("%Y-%m-%d")
+    local curWeek = os.date("%Y-%W")
+    local curMonth = os.date("%Y-%m")
+    local bestMoney, bestAZ, bestDate, bestAzDate = 0, 0, "-", "-"
+
+    for dKey, dVal in pairs(byDay) do
+        local dMoney, dAZ, dOps = 0, 0, 0
+        if dVal.sources then
+            for sk, sv in pairs(dVal.sources) do
+                if useAll or statsFilterSources[sk] then
+                    local s = sv.sum or 0
+                    local c = sv.count or 0
+                    if sk == "az_coins" then dAZ = dAZ + s else dMoney = dMoney + s end
+                    dOps = dOps + c
+                end
+            end
+        elseif useAll then
+            dMoney = dVal.money or 0
+            dAZ = dVal.az or 0
+            dOps = dVal.ops or 0
+        end
+
+        local y0, m0, d0 = dKey:match("^(%d+)-(%d+)-(%d+)$")
+        local fmtDate = y0 and (d0 .. "." .. m0 .. "." .. y0) or dKey
+        if dMoney > bestMoney then
+            bestMoney = dMoney
+            bestDate = fmtDate
+        end
+        if dAZ > bestAZ then
+            bestAZ = dAZ
+            bestAzDate = fmtDate
+        end
+
+        local match = false
+        if mode == 4 then
+            match = (dMoney > 0 or dAZ > 0 or dOps > 0)
+        elseif mode == 1 then
+            match = (dKey == curDay)
+        elseif mode == 2 then
+            if y0 then
+                local ts = os.time({ year = tonumber(y0), month = tonumber(m0), day = tonumber(d0) })
+                match = (os.date("%Y-%W", ts) == curWeek)
+            end
+        elseif mode == 3 then
+            match = (dKey:sub(1, 7) == curMonth)
+        end
+
+        if match then
+            if mode ~= 4 then
+                money = money + dMoney
+                az = az + dAZ
+                ops = ops + dOps
+                if dVal.sources then
+                    for sk, sv in pairs(dVal.sources) do
+                        if useAll or statsFilterSources[sk] then
+                            sources[sk] = sources[sk] or { sum = 0, count = 0 }
+                            sources[sk].sum = sources[sk].sum + (sv.sum or 0)
+                            sources[sk].count = sources[sk].count + (sv.count or 0)
+                        end
+                    end
+                end
+            end
+            local filteredLog = {}
+            if dVal.log then
+                for _, entry in ipairs(dVal.log) do
+                    if useAll or statsFilterSources[entry.key] then
+                        table.insert(filteredLog, entry)
+                    end
+                    opsBySource[entry.key] = opsBySource[entry.key] or {}
+                    table.insert(opsBySource[entry.key], { date = fmtDate, time = entry.time, source = entry.source, amount = entry.amount, isAZ = entry.isAZ })
+                end
+            end
+            if dMoney > 0 or dAZ > 0 or dOps > 0 then
+                table.insert(daysList, { key = dKey, dateLabel = fmtDate, money = dMoney, az = dAZ, ops = dOps, log = filteredLog })
+            end
+        end
+    end
+    table.sort(daysList, function(a, b) return a.key > b.key end)
+    return money, az, ops, sources, bestMoney, bestDate, bestAZ, bestAzDate, daysList, opsBySource
+end
+
+local function renderStatisticsTab()
+    local periodLabels = { "За день", "За неделю", "За месяц", "За всё время" }
+    local availW = imgui.GetContentRegionAvail().x
+    local tabW = 125
+
+    for i, lbl in ipairs(periodLabels) do
+        local isAct = (i == statsPeriodTab)
+        if isAct then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.25))
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.11, 0.11, 0.12, 1.0))
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.70, 0.72, 0.74, 1.0))
+        end
+        if imgui.Button(u8(lbl) .. "##stper_" .. i, imgui.ImVec2(tabW, 28)) then
+            if statsPeriodTab ~= i then
+                statsPeriodTab = i
+                statsAnimProgress = 0.0
+            end
+        end
+        imgui.PopStyleColor(2)
+        if i < #periodLabels then imgui.SameLine(0, 6) end
+    end
+
+    local hoursElapsed = math.max(1 / 60, (os.clock() - sessionStartClock) / 3600)
+    local ratePerHour = math.floor(sessionIncome / hoursElapsed)
+    imgui.SameLine(availW - 185)
+    imgui.SetCursorPosY(imgui.GetCursorPosY() + 5)
+    imgui.TextColored(imgui.ImVec4(0.45, 0.78, 0.98, 1.0), "%s", u8("Темп: ~" .. formatMoneyStr(ratePerHour) .. "/ч"))
+
+    imgui.Dummy(imgui.ImVec2(0, 2))
+
+    local useAll = isStatsFilterEmpty()
+    local onlyAZ = isOnlyAZFilter()
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.09, 0.095, 0.10, 1.0))
+    imgui.BeginChild("StatsFilterChips", imgui.ImVec2(0, 56), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(10, 6))
+    if useAll then
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 0.28))
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0))
+    else
+        imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.14, 0.16, 1.0))
+        imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.70, 0.72, 0.74, 1.0))
+    end
+    if imgui.SmallButton(u8"Все (Глобально)##stf_all") then
+        statsFilterSources = {}
+        statsAnimProgress = 0.0
+    end
+    imgui.PopStyleColor(2)
+
+    local rowX = 128
+    for idx, s in ipairs(INCOME_SOURCES_LIST) do
+        local isSel = statsFilterSources[s.key] == true
+        local shortName = s.name:match("^[^%(]+"):gsub("%s+$", "")
+        local bwEst = imgui.CalcTextSize(u8(shortName)).x + 16
+        if rowX + bwEst > availW - 16 then
+            rowX = 10
+            imgui.SetCursorPos(imgui.ImVec2(rowX, 30))
+        else
+            imgui.SameLine(0, 5)
+        end
+        rowX = rowX + bwEst + 5
+
+        if isSel then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(s.color[1], s.color[2], s.color[3], 0.28))
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(s.color[1], s.color[2], s.color[3], 1.0))
+        else
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.13, 0.15, 1.0))
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.62, 0.64, 0.66, 1.0))
+        end
+        if imgui.SmallButton(u8(shortName) .. "##stf_" .. s.key) then
+            statsFilterSources[s.key] = not isSel
+            if not statsFilterSources[s.key] then statsFilterSources[s.key] = nil end
+            statsAnimProgress = 0.0
+        end
+        imgui.PopStyleColor(2)
+    end
+    imgui.EndChild()
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+
+    local pMoney, pAZ, pOps, pSources, bestMoney, bestDate, bestAZ, bestAzDate, daysList, opsBySource = collectStatsForPeriod(statsPeriodTab)
+    local avgVal = onlyAZ and (pOps > 0 and math.floor(pAZ / pOps) or 0) or (pOps > 0 and pMoney > 0 and math.floor(pMoney / pOps) or 0)
+
+    local earnedText = onlyAZ and ("+" .. formatNumber(pAZ) .. " AZ")
+        or (pAZ > 0 and not useAll and ("+" .. formatMoneyStr(pMoney) .. " | +" .. formatNumber(pAZ) .. " AZ") or ("+" .. formatMoneyStr(pMoney)))
+    local kpi2Title = useAll and "AZ-Coins" or "Средний чек"
+    local kpi2Val = useAll and ("+" .. formatNumber(pAZ) .. " AZ") or (onlyAZ and (formatNumber(avgVal) .. " AZ") or formatMoneyStr(avgVal))
+    local recVal = onlyAZ and (bestAZ > 0 and (formatNumber(bestAZ) .. " AZ") or "Нет") or (bestMoney > 0 and formatMoneyStr(bestMoney) or "Нет")
+    local recDate = onlyAZ and bestAzDate or bestDate
+
+    local kpiW = (availW - 24) / 4
+    local stKpis = {
+        { title = "Заработано", val = earnedText,                  icon = "WALLET", color = onlyAZ and {0.95, 0.72, 0.15} or {colAccent[0], colAccent[1], colAccent[2]} },
+        { title = kpi2Title,    val = kpi2Val,                     icon = "COINS",  color = {0.95, 0.72, 0.15} },
+        { title = "Операций",   val = "x" .. formatNumber(pOps),   icon = "BOLT",   color = {0.30, 0.72, 0.98} },
+        { title = "Рекорд дня", val = recVal,                      icon = "CROWN",  color = {0.95, 0.42, 0.55} }
+    }
+
+    for i, k in ipairs(stKpis) do
+        imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+        imgui.BeginChild("StKpi_" .. i, imgui.ImVec2(kpiW, 60), true)
+        imgui.PopStyleColor()
+        local sp = imgui.GetCursorScreenPos()
+        local dl = imgui.GetWindowDrawList()
+        drawIconBadge(dl, imgui.ImVec2(sp.x + 22, sp.y + 30), 14, getFaIcon(k.icon), k.color[1], k.color[2], k.color[3])
+        imgui.SetCursorPos(imgui.ImVec2(44, 10))
+        imgui.TextDisabled("%s", u8(k.title))
+        imgui.SetCursorPos(imgui.ImVec2(44, 30))
+        imgui.TextColored(imgui.ImVec4(k.color[1], k.color[2], k.color[3], 1.0), "%s", u8(k.val))
+        imgui.EndChild()
+        if i < #stKpis then imgui.SameLine(0, 8) end
+    end
+
+    imgui.Dummy(imgui.ImVec2(0, 4))
+
+    imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
+    imgui.BeginChild("Stats7DaysCard", imgui.ImVec2(0, 145), true)
+    imgui.PopStyleColor()
+    imgui.SetCursorPos(imgui.ImVec2(14, 8))
+    imgui.Text(u8(useAll and "Динамика доходов за 7 дней (Глобально)" or (onlyAZ and "Динамика AZ-Coins за 7 дней" or "Динамика за 7 дней (по фильтру)")))
+    if recDate ~= "-" then
+        imgui.SameLine(availW - 210)
+        imgui.TextDisabled("%s", u8("Лучший день: " .. recDate))
+    end
+
+    local dl7 = imgui.GetWindowDrawList()
+    local chartPos = imgui.GetCursorScreenPos()
+    local dayNamesRu = { [0] = "Вс", [1] = "Пн", [2] = "Вт", [3] = "Ср", [4] = "Чт", [5] = "Пт", [6] = "Сб" }
+    local days7 = {}
+    local max7 = 1
+    local nowTs = os.time()
+    for d = 6, 0, -1 do
+        local ts = nowTs - d * 86400
+        local dKey = os.date("%Y-%m-%d", ts)
+        local wday = tonumber(os.date("%w", ts))
+        local rec = cfg.stats and cfg.stats.byDay and cfg.stats.byDay[dKey]
+        local val, azVal = 0, 0
+        if rec then
+            if useAll then
+                val = rec.money or 0
+                azVal = rec.az or 0
+            elseif rec.sources then
+                for sk, sv in pairs(rec.sources) do
+                    if statsFilterSources[sk] then
+                        if sk == "az_coins" then azVal = azVal + (sv.sum or 0) else val = val + (sv.sum or 0) end
+                    end
+                end
+            end
+        end
+        local metric = onlyAZ and azVal or val
+        if metric > max7 then max7 = metric end
+        table.insert(days7, { key = dKey, label = dayNamesRu[wday] or "", val = val, az = azVal, metric = metric, isToday = (d == 0), shortDate = os.date("%d.%m", ts) })
+    end
+
+    local colAreaW = availW - 40
+    local barSlotW = colAreaW / 7
+    local barW = math.min(54, barSlotW - 18)
+    local baseLineY = chartPos.y + 84
+    local maxBarH = 68
+
+    for idx, dItem in ipairs(days7) do
+        local bx = chartPos.x + 20 + (idx - 1) * barSlotW + (barSlotW - barW) / 2
+        local hRatio = (dItem.metric / max7) * statsAnimProgress
+        local bh = dItem.metric > 0 and math.max(6, maxBarH * hRatio) or 4
+        local by = baseLineY - bh
+
+        local c1 = onlyAZ and (dItem.isToday and 0xFFF59E0B or 0xFFB45309) or (dItem.isToday and getAccentU32(1.0) or 0xFF2B6CB0)
+        local c2 = onlyAZ and (dItem.isToday and 0xFFFDE047 or 0xFFD97706) or (dItem.isToday and 0xFF38BDF8 or 0xFF1E4E8C)
+        if dItem.metric == 0 then c1 = 0x1AFFFFFF; c2 = 0x1AFFFFFF end
+
+        dl7:AddRectFilledMultiColor(imgui.ImVec2(bx, by), imgui.ImVec2(bx + barW, baseLineY), c2, c2, c1, c1)
+        if dItem.isToday then
+            dl7:AddRect(imgui.ImVec2(bx, by), imgui.ImVec2(bx + barW, baseLineY), onlyAZ and 0xFFFBBF24 or getAccentU32(0.85), 4.0, 0, 1.2)
+        end
+
+        local lbl = u8(dItem.label .. " " .. dItem.shortDate)
+        local lw = imgui.CalcTextSize(lbl).x
+        dl7:AddText(imgui.ImVec2(bx + (barW - lw) / 2, baseLineY + 6), dItem.isToday and (onlyAZ and 0xFFFBBF24 or getAccentU32(1.0)) or 0xFF999999, lbl)
+
+        imgui.SetCursorScreenPos(imgui.ImVec2(bx, baseLineY - maxBarH))
+        imgui.InvisibleButton("##d7_" .. idx, imgui.ImVec2(barW, maxBarH + 22))
+        if imgui.IsItemHovered() then
+            imgui.BeginTooltip()
+            imgui.TextColored(imgui.ImVec4(colAccent[0], colAccent[1], colAccent[2], 1.0), "%s", u8(dItem.shortDate .. " (" .. dItem.label .. ")"))
+            if not onlyAZ then imgui.Text("%s", u8("Вирты: +" .. formatMoneyStr(dItem.val))) end
+            if dItem.az > 0 or onlyAZ then
+                imgui.TextColored(imgui.ImVec4(0.95, 0.72, 0.15, 1.0), "%s", u8("AZ: +" .. formatNumber(dItem.az) .. " AZ"))
+            end
+            imgui.EndTooltip()
         end
     end
     imgui.EndChild()
 
     imgui.Dummy(imgui.ImVec2(0, 4))
+
     imgui.PushStyleColor(imgui.Col.ChildBg, imgui.ImVec4(0.095, 0.095, 0.10, 1.0))
-    imgui.BeginChild("ChartsEvents", imgui.ImVec2(0, 120), true)
+    imgui.BeginChild("StatsSourcesBreakdown", imgui.ImVec2(0, 0), true)
     imgui.PopStyleColor()
-    imgui.SetCursorPos(imgui.ImVec2(14, 8))
-    imgui.Text(u8"Лента последних событий сессии")
+    imgui.SetCursorPos(imgui.ImVec2(14, 10))
+    imgui.Text(u8(useAll and ("Заработок по источникам — нажмите для раскрытия (" .. periodLabels[statsPeriodTab] .. ")") or ("Детализация по дням — нажмите на день (" .. periodLabels[statsPeriodTab] .. ")")))
     imgui.Separator()
-    if #sessionEvents == 0 then
-        imgui.SetCursorPosX(14)
-        imgui.TextDisabled(u8"Событий за сессию пока нет")
-    else
-        local edl = imgui.GetWindowDrawList()
-        for eIdx = 1, math.min(4, #sessionEvents) do
-            local ev = sessionEvents[eIdx]
-            imgui.SetCursorPosX(14)
-            local ep = imgui.GetCursorScreenPos()
-            edl:AddCircleFilled(imgui.ImVec2(ep.x + 5, ep.y + 8), 3.5, getAccentU32(1.0), 12)
-            edl:AddText(imgui.ImVec2(ep.x + 16, ep.y + 1), 0xFF888888, ev.time)
-            edl:AddText(imgui.ImVec2(ep.x + 82, ep.y + 1), 0xFFEEEEEE, u8(ev.source))
-            local sTxt = "+" .. formatNumber(ev.amount) .. (ev.isAZ and " AZ" or "$")
-            edl:AddText(imgui.ImVec2(ep.x + availW - 42 - imgui.CalcTextSize(sTxt).x, ep.y + 1), getAccentU32(1.0), sTxt)
-            imgui.Dummy(imgui.ImVec2(availW - 28, 18))
+
+    local sdl = imgui.GetWindowDrawList()
+    local rowW = availW - 36
+
+    if useAll then
+        local ranked = {}
+        for _, s in ipairs(INCOME_SOURCES_LIST) do
+            local st = pSources[s.key]
+            local val = st and (st.sum or 0) or 0
+            local cnt = st and (st.count or 0) or 0
+            table.insert(ranked, { info = s, sum = val, count = cnt })
         end
+        table.sort(ranked, function(a, b) return a.sum > b.sum end)
+
+        for idx, item in ipairs(ranked) do
+            local s = item.info
+            if item.sum > 0 or item.count > 0 then
+                local isExp = expandedStatsSources[s.key] == true
+                local share = (not s.isAZ and pMoney > 0) and ((item.sum / pMoney) * 100) or (s.isAZ and pAZ > 0 and 100 or 0)
+                local animShare = share * statsAnimProgress
+                imgui.SetCursorPosX(14)
+                local rp = imgui.GetCursorScreenPos()
+                sdl:AddRectFilled(rp, imgui.ImVec2(rp.x + rowW, rp.y + 42), (idx % 2 == 1) and 0x0CFFFFFF or 0x05FFFFFF, 6.0)
+                drawIconBadge(sdl, imgui.ImVec2(rp.x + 22, rp.y + 21), 13, getFaIcon(s.icon), s.color[1], s.color[2], s.color[3])
+
+                sdl:AddText(imgui.ImVec2(rp.x + 44, rp.y + 5), 0xFFF0F0F0, u8((isExp and "v  " or ">  ") .. s.name))
+                sdl:AddText(imgui.ImVec2(rp.x + 44, rp.y + 22), 0xFF88888E, u8("Операций: x" .. item.count))
+
+                local valStr = s.isAZ and ("+" .. formatNumber(item.sum) .. " AZ") or ("+" .. formatMoneyStr(item.sum) .. string.format(" (%.1f%%)", share))
+                local vw = imgui.CalcTextSize(valStr).x
+                local vCol = imgui.ColorConvertFloat4ToU32(imgui.ImVec4(s.color[1], s.color[2], s.color[3], 1.0))
+                sdl:AddText(imgui.ImVec2(rp.x + rowW - vw - 12, rp.y + 5), vCol, valStr)
+
+                local barX, barY, barLen = rp.x + 220, rp.y + 26, rowW - 232
+                sdl:AddRectFilled(imgui.ImVec2(barX, barY), imgui.ImVec2(barX + barLen, barY + 6), 0x18FFFFFF, 3.0)
+                if animShare > 0 then
+                    sdl:AddRectFilled(imgui.ImVec2(barX, barY), imgui.ImVec2(barX + barLen * (math.min(100, animShare) / 100), barY + 6), vCol, 3.0)
+                end
+                if imgui.InvisibleButton("##stsrc_exp_" .. s.key, imgui.ImVec2(rowW, 44)) then
+                    expandedStatsSources[s.key] = not isExp
+                end
+
+                if isExp then
+                    local opList = opsBySource[s.key] or {}
+                    if #opList == 0 then
+                        imgui.SetCursorPosX(56)
+                        imgui.TextDisabled(u8"Подробный лог операций доступен для новых начислений")
+                    else
+                        for oi = 1, math.min(8, #opList) do
+                            local op = opList[oi]
+                            imgui.SetCursorPosX(56)
+                            local opPos = imgui.GetCursorScreenPos()
+                            local opW = rowW - 44
+                            sdl:AddRectFilled(opPos, imgui.ImVec2(opPos.x + opW, opPos.y + 22), 0x0AFFFFFF, 4.0)
+                            sdl:AddRectFilled(imgui.ImVec2(opPos.x + 4, opPos.y + 3), imgui.ImVec2(opPos.x + 112, opPos.y + 19), 0x16FFFFFF, 4.0)
+                            sdl:AddText(imgui.ImVec2(opPos.x + 9, opPos.y + 4), 0xFFAAAAAA, op.date .. " " .. op.time)
+                            sdl:AddText(imgui.ImVec2(opPos.x + 120, opPos.y + 4), 0xFFEEEEEE, u8(op.source))
+                            local sTxt = "+" .. formatNumber(op.amount) .. (op.isAZ and " AZ" or "$")
+                            sdl:AddText(imgui.ImVec2(opPos.x + opW - imgui.CalcTextSize(sTxt).x - 8, opPos.y + 4), vCol, sTxt)
+                            imgui.Dummy(imgui.ImVec2(opW, 24))
+                        end
+                    end
+                end
+            end
+        end
+    else
+        for idx, dRow in ipairs(daysList) do
+            local isExp = expandedStatsDays[dRow.key] == true
+            imgui.SetCursorPosX(14)
+            local rp = imgui.GetCursorScreenPos()
+            sdl:AddRectFilled(rp, imgui.ImVec2(rp.x + rowW, rp.y + 34), (idx % 2 == 1) and 0x0CFFFFFF or 0x05FFFFFF, 6.0)
+            sdl:AddText(imgui.ImVec2(rp.x + 12, rp.y + 9), 0xFFF0F0F0, (isExp and "v  " or ">  ") .. dRow.dateLabel)
+            sdl:AddText(imgui.ImVec2(rp.x + 135, rp.y + 9), 0xFF88888E, u8("Операций: x" .. dRow.ops))
+            local sumStr = (dRow.money > 0 and ("+" .. formatMoneyStr(dRow.money)) or "") .. (dRow.az > 0 and ((dRow.money > 0 and " | " or "") .. "+" .. formatNumber(dRow.az) .. " AZ") or "")
+            local sw = imgui.CalcTextSize(sumStr).x
+            sdl:AddText(imgui.ImVec2(rp.x + rowW - sw - 12, rp.y + 9), onlyAZ and 0xFFFBBF24 or getAccentU32(1.0), sumStr)
+            if imgui.InvisibleButton("##stday_exp_" .. dRow.key, imgui.ImVec2(rowW, 36)) then
+                expandedStatsDays[dRow.key] = not isExp
+            end
+
+            if isExp then
+                if #dRow.log == 0 then
+                    imgui.SetCursorPosX(32)
+                    imgui.TextDisabled(u8"Подробный лог операций доступен для новых начислений")
+                else
+                    for li = 1, math.min(12, #dRow.log) do
+                        local op = dRow.log[li]
+                        imgui.SetCursorPosX(32)
+                        local opPos = imgui.GetCursorScreenPos()
+                        local opW = rowW - 22
+                        sdl:AddRectFilled(opPos, imgui.ImVec2(opPos.x + opW, opPos.y + 22), 0x0AFFFFFF, 4.0)
+                        sdl:AddRectFilled(imgui.ImVec2(opPos.x + 4, opPos.y + 3), imgui.ImVec2(opPos.x + 70, opPos.y + 19), 0x16FFFFFF, 4.0)
+                        sdl:AddText(imgui.ImVec2(opPos.x + 10, opPos.y + 4), 0xFFAAAAAA, op.time)
+                        sdl:AddText(imgui.ImVec2(opPos.x + 78, opPos.y + 4), 0xFFEEEEEE, u8(op.source))
+                        local sTxt = "+" .. formatNumber(op.amount) .. (op.isAZ and " AZ" or "$")
+                        local cTxt = op.isAZ and 0xFFFBBF24 or getAccentU32(1.0)
+                        sdl:AddText(imgui.ImVec2(opPos.x + opW - imgui.CalcTextSize(sTxt).x - 8, opPos.y + 4), cTxt, sTxt)
+                        imgui.Dummy(imgui.ImVec2(opW, 24))
+                    end
+                end
+            end
+        end
+    end
+
+    if pOps == 0 then
+        imgui.SetCursorPos(imgui.ImVec2(14, 52))
+        imgui.TextDisabled(u8"За выбранный период по этому фильтру заработков пока нет")
     end
     imgui.EndChild()
 end
@@ -2018,6 +2545,7 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
             { cat = nil,          icon = fa.CALENDAR,      label = "Цели на месяц" },
             { cat = "Аналитика:", icon = fa.COINS or fa.DOLLAR_SIGN or "", label = "Заработки" },
             { cat = nil,          icon = fa.CHART_PIE,     label = "Графики" },
+            { cat = nil,          icon = fa.CHART_BAR or fa.CHART_LINE or fa.CHART_PIE, label = "Статистика" },
             { cat = "Система:",   icon = fa.SLIDERS,       label = "Настройки" }
         }
 
@@ -2060,6 +2588,8 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
             imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(1, 1, 1, 0.05))
             imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(1, 1, 1, 0.08))
             if imgui.Button("  " .. t.icon .. u8("   " .. t.label), imgui.ImVec2(btnW, btnH)) then
+                if currentTab ~= i and i == 5 then chartsAnimProgress = 0.0 end
+                if currentTab ~= i and i == 6 then statsAnimProgress = 0.0 end
                 currentTab = i
             end
             imgui.PopStyleColor(4)
@@ -2137,8 +2667,13 @@ imgui.OnFrame(function() return showWindow[0] or windowAnimAlpha > 0.01 end, fun
         elseif currentTab == 2 then renderGoalsTab("week")
         elseif currentTab == 3 then renderGoalsTab("month")
         elseif currentTab == 4 then renderIncomeSourcesTab()
-        elseif currentTab == 5 then renderChartsTab()
-        elseif currentTab == 6 then renderSettingsTab()
+        elseif currentTab == 5 then
+            chartsAnimProgress = math.min(1.0, chartsAnimProgress + dt * 2.8)
+            renderChartsTab()
+        elseif currentTab == 6 then
+            statsAnimProgress = math.min(1.0, statsAnimProgress + dt * 2.8)
+            renderStatisticsTab()
+        elseif currentTab == 7 then renderSettingsTab()
         end
         imgui.EndChild()
         imgui.EndChild()
