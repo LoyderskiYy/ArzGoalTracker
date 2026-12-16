@@ -1,7 +1,7 @@
 script_name("ArzGoalTracker")
 script_authors("FunPay - Alexsander997")
 script_description("Трекер целей и задач с графической статистикой и уведомлениями в Telegram для Arizona RP")
-script_version("1.3.6")
+script_version("1.3.7")
 
 require "lib.moonloader"
 require "lib.sampfuncs"
@@ -15,17 +15,38 @@ local ffi = require "ffi"
 local vkeys = require "vkeys"
 local dlstatus = require("moonloader").download_status
 
-local json_ok, json = pcall(require, "dkjson")
-if not json_ok then
-    json_ok, json = pcall(require, "cjson")
-end
+local has_dk, dkjson = pcall(require, "dkjson")
+local has_cj, cjson = pcall(require, "cjson")
+local json_ok = has_dk or (type(encodeJson) == "function") or has_cj
+local json = {
+    encode = function(tbl, opts)
+        if has_dk and dkjson and dkjson.encode then
+            return dkjson.encode(tbl, opts)
+        elseif type(encodeJson) == "function" then
+            return encodeJson(tbl)
+        elseif has_cj and cjson and cjson.encode then
+            return cjson.encode(tbl)
+        end
+        return nil
+    end,
+    decode = function(str)
+        if has_dk and dkjson and dkjson.decode then
+            return dkjson.decode(str)
+        elseif type(decodeJson) == "function" then
+            return decodeJson(str)
+        elseif has_cj and cjson and cjson.decode then
+            return cjson.decode(str)
+        end
+        return nil
+    end
+}
 
 encoding.default = "CP1251"
 local u8 = encoding.UTF8
 
 local CONFIG_DIR = getWorkingDirectory() .. "\\config\\"
 local CONFIG_PATH = CONFIG_DIR .. "ArzGoalTracker.json"
-local SCRIPT_VERSION = "1.3.6"
+local SCRIPT_VERSION = "1.3.7"
 local UPDATE_URL = "https://raw.githubusercontent.com/LoyderskiYy/ArzGoalTracker/refs/heads/main/version.json"
 
 local COLOR_SWATCHES = {
@@ -671,24 +692,42 @@ end
 local function saveConfig()
     if not json_ok then return end
     ensureConfigDir()
-    local f = io.open(CONFIG_PATH, "w")
+    local okEnc, encoded = pcall(json.encode, cfg, { indent = true })
+    if not okEnc or type(encoded) ~= "string" or #encoded < 10 then return end
+
+    local tmpPath = CONFIG_PATH .. ".tmp"
+    local bakPath = CONFIG_PATH .. ".bak"
+    local f = io.open(tmpPath, "wb")
     if f then
-        f:write(json.encode(cfg, { indent = true }))
+        f:write(encoded)
+        f:flush()
         f:close()
+        if doesFileExist(CONFIG_PATH) then
+            os.remove(bakPath)
+            os.rename(CONFIG_PATH, bakPath)
+        end
+        os.rename(tmpPath, CONFIG_PATH)
     end
 end
 
 local function loadConfig()
     cfg = deepCopy(DEFAULT_CONFIG)
-    if not json_ok then return end
-    local f = io.open(CONFIG_PATH, "r")
-    if f then
-        local content = f:read("*a")
-        f:close()
-        local ok, data = pcall(json.decode, content)
-        if ok and type(data) == "table" then
-            for k, v in pairs(data) do
-                cfg[k] = v
+    if json_ok then
+        local paths = { CONFIG_PATH, CONFIG_PATH .. ".bak", CONFIG_PATH .. ".tmp" }
+        for _, p in ipairs(paths) do
+            local f = io.open(p, "rb")
+            if f then
+                local content = f:read("*a")
+                f:close()
+                if content and #content > 5 then
+                    local ok, data = pcall(json.decode, content)
+                    if ok and type(data) == "table" and data.goals then
+                        for k, v in pairs(data) do
+                            cfg[k] = v
+                        end
+                        break
+                    end
+                end
             end
         end
     end
@@ -2497,11 +2536,39 @@ local function renderAboutTab()
     imgui.SetCursorPos(imgui.ImVec2(60, 37))
     imgui.TextDisabled(u8"Разработчик скрипта")
 
-    imgui.SetCursorPos(imgui.ImVec2(availW - 268, 20))
+    imgui.SetCursorPos(imgui.ImVec2(availW - 352, 20))
+    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.52, 0.85, 0.28))
+    imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.14, 0.52, 0.85, 0.50))
+    imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.35, 0.78, 1.0, 1.0))
+    if imgui.Button(getFaIcon("PAPER_PLANE") .. u8"  Telegram", imgui.ImVec2(104, 28)) then
+        setClipboardText("https://t.me/alexsandrov2007")
+        pcall(os.execute, 'start "" "https://t.me/alexsandrov2007"')
+        sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Telegram разработчика: {38BDF8}https://t.me/alexsandrov2007 {FFFFFF}(скопировано)", -1)
+    end
+    imgui.PopStyleColor(3)
+    if imgui.IsItemHovered() then
+        imgui.BeginTooltip()
+        imgui.Dummy(imgui.ImVec2(0, 3))
+        imgui.Indent(8)
+        imgui.TextColored(imgui.ImVec4(0.35, 0.78, 1.0, 1.0), "https://t.me/alexsandrov2007   ")
+        imgui.Unindent(8)
+        imgui.Dummy(imgui.ImVec2(0, 3))
+        imgui.EndTooltip()
+    end
+
+    imgui.SameLine(0, 6)
     imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.16, 0.20, 1.0))
-    if imgui.Button(getFaIcon("CODE") .. u8"  GitHub", imgui.ImVec2(105, 28)) then
+    if imgui.Button(getFaIcon("CODE") .. u8"  GitHub", imgui.ImVec2(96, 28)) then
         setClipboardText("https://github.com/LoyderskiYy/ArzGoalTracker")
+        pcall(os.execute, 'start "" "https://github.com/LoyderskiYy/ArzGoalTracker"')
         sampAddChatMessage("{1AE591}[ArzGoalTracker]{FFFFFF} Ссылка на GitHub скопирована в буфер обмена.", -1)
+    end
+    imgui.PopStyleColor()
+
+    imgui.SameLine(0, 6)
+    imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(ar, ag, ab, 0.22))
+    if imgui.Button(getFaIcon("ROTATE") .. u8"  Обновления", imgui.ImVec2(126, 28)) then
+        checkForUpdates(true)
     end
     imgui.PopStyleColor()
     imgui.SameLine(0, 8)
